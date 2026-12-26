@@ -48,7 +48,7 @@ Watch how **MomentSort v0.5.4** turns messy camera cards, phone backups, and mul
     <img src="docs/assets/video_poster.png" alt="Watch MomentSort v0.5.4 Intro Video" width="88%" />
   </a>
   <br />
-  <sub>Click the preview above or <a href="docs/assets/MomentSort_Intro.mp4">open <code>docs/assets/MomentSort_Intro.mp4</code></a> to watch the full HD animated overview with voiceover.</sub>
+  <sub>Click the preview above or open <a href="docs/assets/MomentSort_Intro.mp4"><code>docs/assets/MomentSort_Intro.mp4</code></a> (Full HD Overview) or <a href="docs/assets/MomentSort_Reel.mp4"><code>docs/assets/MomentSort_Reel.mp4</code></a> (Under-1-Minute Vertical Reel).</sub>
 </p>
 
 ---
