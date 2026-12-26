@@ -397,12 +397,12 @@ class Animator:
 
     def draw_floating_caption(self, p: QPainter, text: str, sub: str = "", y: float = 64.0) -> None:
         p.setPen(INK)
-        p.setFont(QFont("Segoe UI", 36, QFont.Weight.Bold))
-        p.drawText(QRectF(100, y, WIDTH - 200, 56), Qt.AlignmentFlag.AlignCenter, text)
+        p.setFont(QFont("Segoe UI", 34, QFont.Weight.Bold))
+        p.drawText(QRectF(100, y - 10, WIDTH - 200, 74), Qt.AlignmentFlag.AlignCenter, text)
         if sub:
             p.setPen(MUTED)
             p.setFont(QFont("Segoe UI", 19))
-            p.drawText(QRectF(220, y + 58, WIDTH - 440, 38), Qt.AlignmentFlag.AlignCenter, sub)
+            p.drawText(QRectF(180, y + 60, WIDTH - 360, 48), Qt.AlignmentFlag.AlignCenter, sub)
 
     def draw_cursor(self, p: QPainter, pos: QPointF, clicking: bool = False) -> None:
         if clicking:
@@ -477,11 +477,11 @@ class Animator:
                 p.drawRoundedRect(thumb, 10, 10)
                 p.setPen(INK)
                 p.setFont(QFont("Segoe UI", 16, QFont.Weight.Bold))
-                p.drawText(QRectF(-145, 28, 290, 28), Qt.AlignmentFlag.AlignLeft, nm)
+                p.drawText(QRectF(-145, 24, 290, 36), Qt.AlignmentFlag.AlignLeft, nm)
                 # Badge
-                br = QRectF(-145, 58, 210, 26)
+                br = QRectF(-145, 62, 210, 28)
                 p.setBrush(QColor(col.red(), col.green(), col.blue(), 45))
-                p.drawRoundedRect(br, 13, 13)
+                p.drawRoundedRect(br, 14, 14)
                 p.setPen(col)
                 p.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
                 p.drawText(br, Qt.AlignmentFlag.AlignCenter, tag)
@@ -496,13 +496,13 @@ class Animator:
 
             # Center MomentSort Emblem + Clean Output Tree
             logo_sz = 180 * (0.85 + 0.15 * pop)
-            self.svg.render(p, QRectF(420 - logo_sz / 2, 470 - logo_sz / 2, logo_sz, logo_sz))
+            self.svg.render(p, QRectF(420 - logo_sz / 2, 460 - logo_sz / 2, logo_sz, logo_sz))
             p.setPen(INK)
-            p.setFont(QFont("Segoe UI", 48, QFont.Weight.Bold))
-            p.drawText(QRectF(170, 585, 500, 66), Qt.AlignmentFlag.AlignCenter, "MomentSort")
+            p.setFont(QFont("Segoe UI", 44, QFont.Weight.Bold))
+            p.drawText(QRectF(170, 565, 500, 92), Qt.AlignmentFlag.AlignCenter, "MomentSort")
             p.setPen(MINT)
             p.setFont(QFont("Segoe UI", 22, QFont.Weight.DemiBold))
-            p.drawText(QRectF(170, 655, 500, 38), Qt.AlignmentFlag.AlignCenter, "Version 0.5.4")
+            p.drawText(QRectF(170, 660, 500, 50), Qt.AlignmentFlag.AlignCenter, "Version 0.5.4")
 
             # Animated Curved Glow Arcs -> Clean Folder Cards
             folders = [
@@ -512,27 +512,27 @@ class Animator:
             ]
             for idx, (f_name, f_sub, col) in enumerate(folders):
                 fx = 920 + (1.0 - pop) * 80
-                fy = 290 + idx * 185
+                fy = 278 + idx * 188
                 # Glowing bezier ribbon
-                path = QPainterPath(QPointF(540, 470))
-                path.cubicTo(QPointF(720, 470), QPointF(740, fy + 68), QPointF(fx, fy + 68))
+                path = QPainterPath(QPointF(540, 460))
+                path.cubicTo(QPointF(720, 460), QPointF(740, fy + 74), QPointF(fx, fy + 74))
                 p.setPen(QPen(QColor(col.red(), col.green(), col.blue(), 140), 3.5))
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawPath(path)
 
-                fcard = QRectF(fx, fy, 790, 146)
+                fcard = QRectF(fx, fy, 790, 154)
                 self.draw_rounded_card(p, fcard, border=col, r=20)
                 # Folder icon tab
-                tab = QRectF(fx + 28, fy + 38, 64, 52)
+                tab = QRectF(fx + 28, fy + 44, 64, 52)
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(col)
                 p.drawRoundedRect(tab, 10, 10)
                 p.setPen(INK)
-                p.setFont(QFont("Segoe UI", 26, QFont.Weight.Bold))
-                p.drawText(QRectF(fx + 116, fy + 26, 620, 44), Qt.AlignmentFlag.AlignVCenter, f_name)
+                p.setFont(QFont("Segoe UI", 25, QFont.Weight.Bold))
+                p.drawText(QRectF(fx + 116, fy + 22, 620, 56), Qt.AlignmentFlag.AlignVCenter, f_name)
                 p.setPen(MUTED)
                 p.setFont(QFont("Segoe UI", 17))
-                p.drawText(QRectF(fx + 116, fy + 76, 620, 34), Qt.AlignmentFlag.AlignVCenter, f_sub)
+                p.drawText(QRectF(fx + 116, fy + 80, 620, 42), Qt.AlignmentFlag.AlignVCenter, f_sub)
             p.restore()
 
     def _ch2_multi_folder(self, p: QPainter, t: float, dur: float) -> None:
@@ -548,7 +548,7 @@ class Animator:
 
         p.setPen(MINT)
         p.setFont(QFont("Segoe UI", 22, QFont.Weight.Bold))
-        p.drawText(QRectF(1120, 210, 680, 40), Qt.AlignmentFlag.AlignLeft, "Add Multiple Folders at Once")
+        p.drawText(QRectF(1120, 206, 680, 50), Qt.AlignmentFlag.AlignLeft, "Add Multiple Folders at Once")
 
         sources = ["Phone Camera (DCIM)", "DSLR Memory Card", "Old Family Backup"]
         for i, s_lbl in enumerate(sources):
@@ -576,7 +576,7 @@ class Animator:
         # Bottom right: True Date Memory Ladder (non-technical!)
         p.setPen(MINT)
         p.setFont(QFont("Segoe UI", 22, QFont.Weight.Bold))
-        p.drawText(QRectF(1120, 544, 680, 40), Qt.AlignmentFlag.AlignLeft, "Reads the Real Shutter Moment First")
+        p.drawText(QRectF(1120, 540, 680, 50), Qt.AlignmentFlag.AlignLeft, "Reads the Real Shutter Moment First")
         steps = [
             ("1. Camera Shutter Time", "Trusted first whenever available inside photos & videos", EMERALD),
             ("2. Smart Filename Date", "Reads dates like 20260614 cleanly if camera info is missing", SKY),
@@ -588,15 +588,15 @@ class Animator:
             self.draw_rounded_card(p, sr, border=col if lit else CARD_BORDER, r=16)
             p.setPen(col)
             p.setFont(QFont("Segoe UI", 18, QFont.Weight.Bold))
-            p.drawText(QRectF(sr.left() + 24, sr.top() + 14, 620, 34), Qt.AlignmentFlag.AlignVCenter, st_t)
+            p.drawText(QRectF(sr.left() + 24, sr.top() + 10, 620, 42), Qt.AlignmentFlag.AlignVCenter, st_t)
             p.setPen(MUTED)
             p.setFont(QFont("Segoe UI", 14))
-            p.drawText(QRectF(sr.left() + 24, sr.top() + 50, 620, 30), Qt.AlignmentFlag.AlignVCenter, st_d)
+            p.drawText(QRectF(sr.left() + 24, sr.top() + 52, 620, 34), Qt.AlignmentFlag.AlignVCenter, st_d)
 
         # Speed caption below Step 1 UI
         p.setPen(MINT)
         p.setFont(QFont("Segoe UI", 20, QFont.Weight.DemiBold))
-        p.drawText(QRectF(80, 830, 950, 120), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+        p.drawText(QRectF(80, 822, 950, 140), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
                    "Overlapping nested folders are cleaned automatically — and multi-core speed adapts to your computer.")
 
     def _ch3_filters_calendar(self, p: QPainter, t: float, dur: float) -> None:
@@ -635,7 +635,7 @@ class Animator:
         self.draw_rounded_card(p, mcard, border=EMERALD, r=22)
         p.setPen(MINT)
         p.setFont(QFont("Segoe UI", 21, QFont.Weight.Bold))
-        p.drawText(QRectF(1204, 212, 600, 38), Qt.AlignmentFlag.AlignLeft, "Identical Copy Guard (All Inputs & Output)")
+        p.drawText(QRectF(1204, 208, 600, 48), Qt.AlignmentFlag.AlignLeft, "Identical Copy Guard (All Inputs & Output)")
 
         cyc = (t % 6.0) / 6.0
         glide = _ease_io(min(1.0, cyc / 0.55))
@@ -662,7 +662,7 @@ class Animator:
         self.draw_rounded_card(p, ccard, border=WARM_GOLD, r=22)
         p.setPen(WARM_GOLD)
         p.setFont(QFont("Segoe UI", 21, QFont.Weight.Bold))
-        p.drawText(QRectF(1204, 594, 600, 38), Qt.AlignmentFlag.AlignLeft, "Different Shots, Same Filename?")
+        p.drawText(QRectF(1204, 590, 600, 48), Qt.AlignmentFlag.AlignLeft, "Different Shots, Same Filename?")
 
         left_p = QRectF(1210, 660, 265, 175)
         right_p = QRectF(1538, 660, 265, 175)
@@ -674,7 +674,7 @@ class Animator:
         p.drawText(right_p, Qt.AlignmentFlag.AlignCenter, "Existing Shot\n(Preview / Play)")
         p.setPen(MUTED)
         p.setFont(QFont("Segoe UI", 15))
-        p.drawText(QRectF(1210, 858, 600, 44), Qt.AlignmentFlag.AlignCenter, "You choose side-by-side: Keep New, Keep Existing, or Keep Both.")
+        p.drawText(QRectF(1190, 856, 636, 54), Qt.AlignmentFlag.AlignCenter, "You choose side-by-side: Keep New, Keep Existing, or Keep Both.")
 
     def _ch5_fast_summary(self, p: QPainter, t: float, dur: float) -> None:
         self.draw_floating_caption(p, "Safe Speed That Respects Your Drives", "Smart speed pacing, clean Pause & Stop, and clear visual totals", 50)
@@ -703,14 +703,14 @@ class Animator:
             ("Pause or Stop Anytime", "Tweak filters & resume safely without starting over", WARM_GOLD),
         ]
         for i, (pt, pd, col) in enumerate(points):
-            pr = QRectF(sc.left() + 30, 496 + i * 136, sc.width() - 60, 114)
+            pr = QRectF(sc.left() + 30, 492 + i * 138, sc.width() - 60, 118)
             self.draw_rounded_card(p, pr, border=col, r=16)
             p.setPen(col)
             p.setFont(QFont("Segoe UI", 18, QFont.Weight.Bold))
-            p.drawText(QRectF(pr.left() + 20, pr.top() + 16, pr.width() - 40, 32), Qt.AlignmentFlag.AlignLeft, pt)
+            p.drawText(QRectF(pr.left() + 20, pr.top() + 12, pr.width() - 40, 42), Qt.AlignmentFlag.AlignLeft, pt)
             p.setPen(MUTED)
             p.setFont(QFont("Segoe UI", 14))
-            p.drawText(QRectF(pr.left() + 20, pr.top() + 52, pr.width() - 40, 48), Qt.TextFlag.TextWordWrap, pd)
+            p.drawText(QRectF(pr.left() + 20, pr.top() + 54, pr.width() - 40, 56), Qt.TextFlag.TextWordWrap, pd)
 
     def _ch6_global_credits(self, p: QPainter, t: float, dur: float) -> None:
         self.draw_floating_caption(p, "Ready Everywhere. Free & Open Source.", "One installer — nothing extra to download or configure", 54)
@@ -722,40 +722,40 @@ class Animator:
         ]
         for i, (os_name, arch, col) in enumerate(platforms):
             appear = _ease_out((t - i * 0.3) / 0.7)
-            card = QRectF(140 + i * 560, 220 + (1.0 - appear) * 30, 520, 180)
+            card = QRectF(140 + i * 560, 214 + (1.0 - appear) * 30, 520, 180)
             self.draw_rounded_card(p, card, border=col, r=22)
             p.setPen(INK)
             p.setFont(QFont("Segoe UI", 32, QFont.Weight.Bold))
-            p.drawText(QRectF(card.left() + 30, card.top() + 34, 460, 52), Qt.AlignmentFlag.AlignCenter, os_name)
+            p.drawText(QRectF(card.left() + 30, card.top() + 26, 460, 66), Qt.AlignmentFlag.AlignCenter, os_name)
             p.setPen(col)
             p.setFont(QFont("Segoe UI", 18, QFont.Weight.DemiBold))
-            p.drawText(QRectF(card.left() + 30, card.top() + 100, 460, 40), Qt.AlignmentFlag.AlignCenter, arch)
+            p.drawText(QRectF(card.left() + 30, card.top() + 98, 460, 48), Qt.AlignmentFlag.AlignCenter, arch)
 
-        # Hero Credits Lockup
-        hero = QRectF(140, 460, WIDTH - 280, 470)
+        # Hero Credits Lockup — generous box heights so no descenders/ascenders ever clip
+        hero = QRectF(140, 434, WIDTH - 280, 526)
         self.draw_rounded_card(p, hero, border=EMERALD, bg=QColor("#141e1a"), r=26)
 
         self.svg.render(p, QRectF(hero.left() + 80, hero.center().y() - 90, 180, 180))
 
         p.setPen(MINT)
         p.setFont(QFont("Segoe UI", 18, QFont.Weight.Bold))
-        p.drawText(QRectF(hero.left() + 320, hero.top() + 58, 1200, 36), Qt.AlignmentFlag.AlignLeft, "MIT OPEN SOURCE • VERSION 0.5.4")
+        p.drawText(QRectF(hero.left() + 320, hero.top() + 36, 1200, 46), Qt.AlignmentFlag.AlignLeft, "MIT OPEN SOURCE • VERSION 0.5.4")
 
         p.setPen(INK)
-        p.setFont(QFont("Segoe UI", 38, QFont.Weight.Bold))
-        p.drawText(QRectF(hero.left() + 320, hero.top() + 114, 1240, 56), Qt.AlignmentFlag.AlignLeft, "Subhadip Datta — Creator & Lead Developer")
+        p.setFont(QFont("Segoe UI", 36, QFont.Weight.Bold))
+        p.drawText(QRectF(hero.left() + 320, hero.top() + 90, 1240, 82), Qt.AlignmentFlag.AlignLeft, "Subhadip Datta — Creator & Lead Developer")
 
         p.setPen(MINT)
         p.setFont(QFont("Consolas", 23, QFont.Weight.Bold))
-        p.drawText(QRectF(hero.left() + 320, hero.top() + 182, 1200, 40), Qt.AlignmentFlag.AlignLeft, "https://subhadipdatta.github.io/")
+        p.drawText(QRectF(hero.left() + 320, hero.top() + 180, 1200, 54), Qt.AlignmentFlag.AlignLeft, "https://subhadipdatta.github.io/")
 
         p.setPen(INK)
         p.setFont(QFont("Segoe UI", 28, QFont.Weight.Bold))
-        p.drawText(QRectF(hero.left() + 320, hero.top() + 252, 1240, 46), Qt.AlignmentFlag.AlignLeft, "Antigravity — AI Architecture & Engineering Partner")
+        p.drawText(QRectF(hero.left() + 320, hero.top() + 244, 1240, 66), Qt.AlignmentFlag.AlignLeft, "Antigravity — AI Architecture & Engineering Partner")
 
         p.setPen(MUTED)
         p.setFont(QFont("Segoe UI", 19))
-        p.drawText(QRectF(hero.left() + 320, hero.top() + 336, 1240, 80), Qt.AlignmentFlag.AlignLeft,
+        p.drawText(QRectF(hero.left() + 320, hero.top() + 326, 1240, 108), Qt.AlignmentFlag.AlignLeft,
                    "Download for Windows, macOS & Linux:\ngithub.com/SubhadipDatta/MomentSort")
 
 
@@ -775,14 +775,14 @@ def _generate_poster(anim: Animator, out_poster: Path) -> None:
     p.fillRect(0, 0, WIDTH, HEIGHT, QColor(10, 15, 13, 145))
 
     # Top badge + title
-    anim.svg.render(p, QRectF(WIDTH / 2 - 220, 74, 72, 72))
+    anim.svg.render(p, QRectF(WIDTH / 2 - 220, 72, 72, 72))
     p.setPen(INK)
-    p.setFont(QFont("Segoe UI", 42, QFont.Weight.Bold))
-    p.drawText(QRectF(WIDTH / 2 - 130, 78, 520, 68), Qt.AlignmentFlag.AlignVCenter, "MomentSort v0.5.4")
+    p.setFont(QFont("Segoe UI", 40, QFont.Weight.Bold))
+    p.drawText(QRectF(WIDTH / 2 - 130, 66, 560, 86), Qt.AlignmentFlag.AlignVCenter, "MomentSort v0.5.4")
 
     p.setPen(MINT)
     p.setFont(QFont("Segoe UI", 22, QFont.Weight.DemiBold))
-    p.drawText(QRectF(200, 162, WIDTH - 400, 42), Qt.AlignmentFlag.AlignCenter, "Watch Official Animated Product Overview (HD • With Voiceover)")
+    p.drawText(QRectF(200, 158, WIDTH - 400, 52), Qt.AlignmentFlag.AlignCenter, "Watch Official Animated Product Overview (HD • With Voiceover)")
 
     # Centered glowing Play Button
     cx, cy = WIDTH / 2, HEIGHT / 2 + 40
@@ -800,7 +800,7 @@ def _generate_poster(anim: Animator, out_poster: Path) -> None:
 
     p.setPen(MUTED)
     p.setFont(QFont("Segoe UI", 18, QFont.Weight.DemiBold))
-    p.drawText(QRectF(200, HEIGHT - 110, WIDTH - 400, 40), Qt.AlignmentFlag.AlignCenter,
+    p.drawText(QRectF(160, HEIGHT - 114, WIDTH - 320, 50), Qt.AlignmentFlag.AlignCenter,
                "Multi-Folder Input  •  True Camera Dates  •  Hotel Calendar  •  Media Player  •  Windows, macOS & Linux")
     p.end()
     img.save(str(out_poster), "PNG")

@@ -215,21 +215,21 @@ class ReelAnimator:
         p.restore()
 
     def draw_header(self, p: QPainter, badge: str, title: str, sub: str) -> None:
-        br = QRectF(WIDTH / 2 - 240, 96, 480, 44)
+        br = QRectF(WIDTH / 2 - 245, 72, 490, 46)
         p.setPen(QPen(EMERALD, 1.5))
         p.setBrush(QColor(27, 94, 70, 90))
-        p.drawRoundedRect(br, 22, 22)
+        p.drawRoundedRect(br, 23, 23)
         p.setPen(MINT)
         p.setFont(QFont("Segoe UI", 17, QFont.Weight.Bold))
         p.drawText(br, Qt.AlignmentFlag.AlignCenter, badge)
 
         p.setPen(INK)
-        p.setFont(QFont("Segoe UI", 46, QFont.Weight.Bold))
-        p.drawText(QRectF(60, 164, WIDTH - 120, 126), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, title)
+        p.setFont(QFont("Segoe UI", 42, QFont.Weight.Bold))
+        p.drawText(QRectF(60, 128, WIDTH - 120, 168), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, title)
 
         p.setPen(MUTED)
-        p.setFont(QFont("Segoe UI", 23))
-        p.drawText(QRectF(80, 294, WIDTH - 160, 74), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, sub)
+        p.setFont(QFont("Segoe UI", 22))
+        p.drawText(QRectF(80, 296, WIDTH - 160, 84), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, sub)
 
     def render_frame(self, p: QPainter, ch_idx: int, t: float, dur: float, t_global: float) -> None:
         self.draw_canvas(p, t_global)
@@ -283,8 +283,8 @@ class ReelAnimator:
                 self.draw_card(p, cr, border=col, r=20)
                 p.setPen(INK)
                 p.setFont(QFont("Segoe UI", 22, QFont.Weight.Bold))
-                p.drawText(QRectF(-160, -60, 320, 44), Qt.AlignmentFlag.AlignCenter, nm)
-                br = QRectF(-115, 6, 230, 42)
+                p.drawText(QRectF(-160, -64, 320, 52), Qt.AlignmentFlag.AlignCenter, nm)
+                br = QRectF(-115, 6, 230, 46)
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(QColor(col.red(), col.green(), col.blue(), 48))
                 p.drawRoundedRect(br, 21, 21)
@@ -317,11 +317,11 @@ class ReelAnimator:
                 p.setBrush(col)
                 p.drawRoundedRect(tab, 12, 12)
                 p.setPen(INK)
-                p.setFont(QFont("Segoe UI", 30, QFont.Weight.Bold))
-                p.drawText(QRectF(fc.left() + 124, fc.top() + 34, 730, 50), Qt.AlignmentFlag.AlignVCenter, fn)
+                p.setFont(QFont("Segoe UI", 29, QFont.Weight.Bold))
+                p.drawText(QRectF(fc.left() + 124, fc.top() + 26, 730, 64), Qt.AlignmentFlag.AlignVCenter, fn)
                 p.setPen(MUTED)
                 p.setFont(QFont("Segoe UI", 21))
-                p.drawText(QRectF(fc.left() + 124, fc.top() + 92, 730, 40), Qt.AlignmentFlag.AlignVCenter, fs)
+                p.drawText(QRectF(fc.left() + 124, fc.top() + 92, 730, 52), Qt.AlignmentFlag.AlignVCenter, fs)
             p.restore()
 
     def _r2_folders(self, p: QPainter, t: float, dur: float) -> None:
@@ -338,11 +338,11 @@ class ReelAnimator:
             lit = int(t * 1.1) % 3 == i
             self.draw_card(p, r, border=col if lit else CARD_BORDER, r=22)
             p.setPen(col)
-            p.setFont(QFont("Segoe UI", 27, QFont.Weight.Bold))
-            p.drawText(QRectF(r.left() + 32, r.top() + 28, r.width() - 64, 46), Qt.AlignmentFlag.AlignVCenter, rt)
+            p.setFont(QFont("Segoe UI", 26, QFont.Weight.Bold))
+            p.drawText(QRectF(r.left() + 32, r.top() + 20, r.width() - 64, 58), Qt.AlignmentFlag.AlignVCenter, rt)
             p.setPen(INK)
             p.setFont(QFont("Segoe UI", 21))
-            p.drawText(QRectF(r.left() + 32, r.top() + 86, r.width() - 64, 62), Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap, rd)
+            p.drawText(QRectF(r.left() + 32, r.top() + 82, r.width() - 64, 78), Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap, rd)
 
     def _r3_calendar_dupes(self, p: QPainter, t: float, dur: float) -> None:
         self.draw_header(p, "STEP 2 & 3 • SMART GUARD", "Trip Calendar &\nZero Duplicates", "Inline video player + fast SHA-256 verification")
@@ -356,7 +356,7 @@ class ReelAnimator:
         self.draw_card(p, guard_card, border=EMERALD, r=24)
         p.setPen(MINT)
         p.setFont(QFont("Segoe UI", 22, QFont.Weight.Bold))
-        p.drawText(QRectF(guard_card.left() + 24, guard_card.top() + 24, guard_card.width() - 48, 92), Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap, "Match Folder Mode\nDuplicate Guard")
+        p.drawText(QRectF(guard_card.left() + 24, guard_card.top() + 20, guard_card.width() - 48, 98), Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap, "Match Folder Mode\nDuplicate Guard")
 
         pills = [
             ("Copy Folders", "Auto-skip 100% matching files safely", EMERALD),
@@ -368,10 +368,10 @@ class ReelAnimator:
             self.draw_card(p, pr, border=col, bg=QColor("#141e1a"), r=18)
             p.setPen(col)
             p.setFont(QFont("Segoe UI", 22, QFont.Weight.Bold))
-            p.drawText(QRectF(pr.left() + 20, pr.top() + 18, pr.width() - 40, 38), Qt.AlignmentFlag.AlignVCenter, pt)
+            p.drawText(QRectF(pr.left() + 20, pr.top() + 14, pr.width() - 40, 48), Qt.AlignmentFlag.AlignVCenter, pt)
             p.setPen(MUTED)
             p.setFont(QFont("Segoe UI", 18))
-            p.drawText(QRectF(pr.left() + 20, pr.top() + 62, pr.width() - 40, 72), Qt.TextFlag.TextWordWrap, pd)
+            p.drawText(QRectF(pr.left() + 20, pr.top() + 62, pr.width() - 40, 80), Qt.TextFlag.TextWordWrap, pd)
 
     def _r4_speed_cta(self, p: QPainter, t: float, dur: float) -> None:
         self.draw_header(p, "FAST • FREE • CROSS-PLATFORM", "Ready on Windows,\nmacOS & Linux", "Adaptive multi-CPU speed — download free on GitHub")
@@ -388,23 +388,23 @@ class ReelAnimator:
             self.draw_card(p, pr, border=col, r=20)
             p.setPen(INK)
             p.setFont(QFont("Segoe UI", 23, QFont.Weight.Bold))
-            p.drawText(QRectF(pr.left() + 10, pr.top() + 34, pr.width() - 20, 48), Qt.AlignmentFlag.AlignCenter, pn)
+            p.drawText(QRectF(pr.left() + 10, pr.top() + 30, pr.width() - 20, 56), Qt.AlignmentFlag.AlignCenter, pn)
             p.setPen(col)
             p.setFont(QFont("Segoe UI", 18, QFont.Weight.DemiBold))
-            p.drawText(QRectF(pr.left() + 10, pr.top() + 94, pr.width() - 20, 40), Qt.AlignmentFlag.AlignCenter, pa)
+            p.drawText(QRectF(pr.left() + 10, pr.top() + 92, pr.width() - 20, 48), Qt.AlignmentFlag.AlignCenter, pa)
 
         cta = QRectF(56, 1312, WIDTH - 112, 446)
         self.draw_card(p, cta, border=EMERALD, bg=QColor("#14221c"), r=26)
-        self.svg.render(p, QRectF(WIDTH / 2 - 64, cta.top() + 32, 128, 128))
+        self.svg.render(p, QRectF(WIDTH / 2 - 64, cta.top() + 28, 128, 128))
         p.setPen(INK)
-        p.setFont(QFont("Segoe UI", 30, QFont.Weight.Bold))
-        p.drawText(QRectF(cta.left() + 30, cta.top() + 178, cta.width() - 60, 50), Qt.AlignmentFlag.AlignCenter, "github.com/SubhadipDatta/MomentSort")
+        p.setFont(QFont("Segoe UI", 28, QFont.Weight.Bold))
+        p.drawText(QRectF(cta.left() + 30, cta.top() + 170, cta.width() - 60, 68), Qt.AlignmentFlag.AlignCenter, "github.com/SubhadipDatta/MomentSort")
         p.setPen(MINT)
         p.setFont(QFont("Segoe UI", 22, QFont.Weight.DemiBold))
-        p.drawText(QRectF(cta.left() + 30, cta.top() + 242, cta.width() - 60, 46), Qt.AlignmentFlag.AlignCenter, "Subhadip Datta • Antigravity")
+        p.drawText(QRectF(cta.left() + 30, cta.top() + 240, cta.width() - 60, 58), Qt.AlignmentFlag.AlignCenter, "Subhadip Datta • Antigravity")
         p.setPen(MUTED)
         p.setFont(QFont("Segoe UI", 19))
-        p.drawText(QRectF(cta.left() + 30, cta.top() + 304, cta.width() - 60, 96), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, "MIT Open Source • Own Python & ExifTool Bundled\nZero Setup Required")
+        p.drawText(QRectF(cta.left() + 30, cta.top() + 304, cta.width() - 60, 112), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, "MIT Open Source • Own Python & ExifTool Bundled\nZero Setup Required")
 
 
 def main() -> None:
