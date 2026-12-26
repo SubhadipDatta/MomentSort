@@ -254,10 +254,33 @@ def test_momentsort_ui_workflow_dynamic_junk_and_tour(tmp_path: Path):
         date_source="Date Taken (Camera EXIF)",
     )
 
-    dlg = ConflictReviewDialog([conflict], parent=win)
-    assert "Conflict 1 of 1" in dlg._counter_label.text()
+    conflict2 = ConflictItem(
+        source_file=sf_img,
+        dest_path=img2,
+        same_sha256=False,
+        source_sha256="c" * 64,
+        dest_sha256="d" * 64,
+        source_size=img1.stat().st_size,
+        dest_size=img2.stat().st_size,
+        source_mtime=datetime.now(),
+        dest_mtime=datetime.now(),
+        resolved_date=datetime(2026, 6, 15, 10, 0, 0),
+        date_source="Date Taken (Camera EXIF)",
+    )
+    dlg = ConflictReviewDialog([conflict, conflict2], parent=win)
+    assert "Conflict 1 of 2" in dlg._counter_label.text()
     assert dlg._finish_btn.text() == "Finish and Apply Decisions"
     dlg._decide(ConflictDecision.KEEP_INCOMING)
+    # Must stay on Conflict 1 of 2 and highlight button so user sees their choice clearly!
+    assert dlg.index == 0
+    assert "Conflict 1 of 2" in dlg._counter_label.text()
+    assert dlg._btn_overwrite.text().startswith("✓")
+    dlg._go_next()
+    assert dlg.index == 1
+    assert "Conflict 2 of 2" in dlg._counter_label.text()
+    assert not dlg._btn_overwrite.text().startswith("✓")
+    dlg._go_prev()
+    assert dlg.index == 0
     assert dlg._btn_overwrite.text().startswith("✓")
     assert "File Modified (0)" in win._filter_pills["modified"].text()
     dlg.reject()

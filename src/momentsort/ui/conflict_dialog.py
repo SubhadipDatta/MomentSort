@@ -104,14 +104,17 @@ class ConflictReviewDialog(QDialog):
         btn_row = QHBoxLayout()
         btn_row.setSpacing(10)
         self._btn_overwrite = QPushButton("1. Keep Incoming (Overwrite)")
+        self._btn_overwrite.setAutoDefault(False)
         self._btn_overwrite.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_overwrite.clicked.connect(lambda: self._decide(ConflictDecision.KEEP_INCOMING))
 
         self._btn_skip = QPushButton("2. Keep Existing (Skip)")
+        self._btn_skip.setAutoDefault(False)
         self._btn_skip.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_skip.clicked.connect(lambda: self._decide(ConflictDecision.KEEP_EXISTING))
 
         self._btn_rename = QPushButton("3. Keep Both (Rename Incoming)")
+        self._btn_rename.setAutoDefault(False)
         self._btn_rename.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_rename.clicked.connect(lambda: self._decide(ConflictDecision.KEEP_BOTH))
 
@@ -123,13 +126,17 @@ class ConflictReviewDialog(QDialog):
         nav_row = QHBoxLayout()
         self._apply_all_chk = QCheckBox("Apply next choice to all remaining undecided conflicts")
         self._prev_btn = QPushButton("< Previous")
+        self._prev_btn.setAutoDefault(False)
         self._prev_btn.clicked.connect(self._go_prev)
         self._next_btn = QPushButton("Next >")
+        self._next_btn.setAutoDefault(False)
         self._next_btn.clicked.connect(self._go_next)
         self._finish_btn = QPushButton("Finish and Apply Decisions")
         self._finish_btn.setObjectName("success")
+        self._finish_btn.setAutoDefault(False)
         self._finish_btn.clicked.connect(self._finish)
         self._cancel_btn = QPushButton("Cancel Run")
+        self._cancel_btn.setAutoDefault(False)
         self._cancel_btn.clicked.connect(self.reject)
 
         nav_row.addWidget(self._apply_all_chk)
@@ -157,7 +164,7 @@ class ConflictReviewDialog(QDialog):
 
         self._render_current()
 
-    def _render_current(self) -> None:
+    def _render_current(self, reload_media: bool = True) -> None:
         item = self.conflicts[self.index]
         resolved_count = sum(1 for c in self.conflicts if c.decision is not None)
         self._counter_label.setText(
@@ -188,39 +195,40 @@ class ConflictReviewDialog(QDialog):
         self._decision_badge.style().unpolish(self._decision_badge)
         self._decision_badge.style().polish(self._decision_badge)
 
-        src = item.source_file
-        date_str = item.resolved_date.strftime("%Y-%m-%d %H:%M:%S") if item.resolved_date else "Unknown"
-        src_sha_disp = (
-            f"{item.source_sha256[:16]}..."
-            if len(item.source_sha256) >= 32 and " " not in item.source_sha256
-            else (item.source_sha256 or "Size differs (hash skipped)")
-        )
-        dst_sha_disp = (
-            f"{item.dest_sha256[:16]}..."
-            if len(item.dest_sha256) >= 32 and " " not in item.dest_sha256
-            else (item.dest_sha256 or "Size differs (hash skipped)")
-        )
-        self._src_info.setText(
-            f"<b>Name:</b> {src.path.name}<br>"
-            f"<b>Path:</b> {src.path}<br>"
-            f"<b>Size:</b> {_human_size(item.source_size)} | "
-            f"<b>Modified:</b> {item.source_mtime:%Y-%m-%d %H:%M:%S}<br>"
-            f"<b>Sorted Date:</b> {date_str} ({item.date_source})<br>"
-            f"<b>SHA-256:</b> <code>{src_sha_disp}</code>"
-        )
-
-        self._dst_info.setText(
-            f"<b>Name:</b> {item.dest_path.name}<br>"
-            f"<b>Path:</b> {item.dest_path}<br>"
-            f"<b>Size:</b> {_human_size(item.dest_size)} | "
-            f"<b>Modified:</b> {item.dest_mtime:%Y-%m-%d %H:%M:%S}<br>"
-            f"<b>SHA-256:</b> <code>{dst_sha_disp}</code>"
-        )
-
         self._update_choice_visuals(item.decision)
 
-        self._src_preview.load_file(src.path)
-        self._dst_preview.load_file(item.dest_path)
+        if reload_media:
+            src = item.source_file
+            date_str = item.resolved_date.strftime("%Y-%m-%d %H:%M:%S") if item.resolved_date else "Unknown"
+            src_sha_disp = (
+                f"{item.source_sha256[:16]}..."
+                if len(item.source_sha256) >= 32 and " " not in item.source_sha256
+                else (item.source_sha256 or "Size differs (hash skipped)")
+            )
+            dst_sha_disp = (
+                f"{item.dest_sha256[:16]}..."
+                if len(item.dest_sha256) >= 32 and " " not in item.dest_sha256
+                else (item.dest_sha256 or "Size differs (hash skipped)")
+            )
+            self._src_info.setText(
+                f"<b>Name:</b> {src.path.name}<br>"
+                f"<b>Path:</b> {src.path}<br>"
+                f"<b>Size:</b> {_human_size(item.source_size)} | "
+                f"<b>Modified:</b> {item.source_mtime:%Y-%m-%d %H:%M:%S}<br>"
+                f"<b>Sorted Date:</b> {date_str} ({item.date_source})<br>"
+                f"<b>SHA-256:</b> <code>{src_sha_disp}</code>"
+            )
+
+            self._dst_info.setText(
+                f"<b>Name:</b> {item.dest_path.name}<br>"
+                f"<b>Path:</b> {item.dest_path}<br>"
+                f"<b>Size:</b> {_human_size(item.dest_size)} | "
+                f"<b>Modified:</b> {item.dest_mtime:%Y-%m-%d %H:%M:%S}<br>"
+                f"<b>SHA-256:</b> <code>{dst_sha_disp}</code>"
+            )
+
+            self._src_preview.load_file(src.path)
+            self._dst_preview.load_file(item.dest_path)
 
         self._prev_btn.setEnabled(self.index > 0)
         self._next_btn.setEnabled(self.index < len(self.conflicts) - 1)
@@ -278,13 +286,13 @@ class ConflictReviewDialog(QDialog):
                 if c.decision is None:
                     c.decision = decision
             self._apply_all_chk.setChecked(False)
-            self._render_current()
+            self._render_current(reload_media=False)
             return
 
         self.conflicts[self.index].decision = decision
-        if self.index < len(self.conflicts) - 1:
-            self.index += 1
-        self._render_current()
+        # Keep the current conflict on screen so user clearly sees the highlighted decision;
+        # advance only when clicking Next > or pressing Right arrow.
+        self._render_current(reload_media=False)
 
     def _go_prev(self) -> None:
         if self.index > 0:
