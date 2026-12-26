@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import hashlib
-from concurrent.futures import ThreadPoolExecutor
+import os
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from momentsort.core.date_parser import FILENAME_TAG_KEY, format_relative_folder
+from momentsort.core.hash_index import (
+    load_latest_hash_index,
+    lookup_cached_hashes,
+    save_timestamped_hash_index,
+    update_hash_entry,
+)
 from momentsort.core.models import (
     ConflictItem,
     ConflictPolicy,
@@ -95,14 +102,30 @@ def next_available_name(dest_path: Path, reserved: set[Path]) -> Path:
         counter += 1
 
 
+def _root_for_path(p: Path, input_dir: Path, output_dir: Path) -> Path:
+    try:
+        p.resolve().relative_to(output_dir.resolve())
+        return output_dir
+    except Exception:
+        return input_dir
+
+
 def build_sort_plan(
     files: list[ScannedFile],
     config: SortConfig,
     progress_cb: Optional[Callable[[int, int], None]] = None,
     resource_manager: Optional[AdaptiveResourceManager] = None,
+    controller: Optional[Any] = None,
+    status_cb: Optional[Callable[[int, int, str], None]] = None,
 ) -> list[SortPlanItem]:
-    """Build a deterministic execution plan using parallel edge + SHA-256 verification."""
+    """Build a deterministic execution plan using incremental cached SHA-256 + multi-CPU hashing."""
     from momentsort.core.resource_manager import AdaptiveResourceManager
+
+    def _emit_progress(done: int, total_items: int, msg: str) -> None:
+        if status_cb:
+            status_cb(done, total_items, msg)
+        elif progress_cb:
+            progress_cb(done, total_items)
 
     allowed_exts = {e.strip().lower().lstrip(".") for e in config.included_extensions if e.strip()}
     ignore_pats = [p.strip().lower() for p in config.ignore_patterns if p.strip()]
@@ -124,7 +147,11 @@ def build_sort_plan(
     conflict_hash_paths: set[Path] = set()
     first_seen_target: dict[Path, ScannedFile] = {}
 
+    _emit_progress(0, max(1, len(filtered)), "Resolving target folders...")
+
     for f in filtered:
+        if controller is not None and not controller.wait_if_paused():
+            return []
         resolved_dt, date_source = resolve_file_date(f, config.tag_priority)
         if resolved_dt is None:
             if not config.include_undated:
@@ -167,42 +194,124 @@ def build_sort_plan(
 
     edge_cache: dict[Path, bytes] = {}
     hash_cache: dict[Path, str] = {}
+    hash_index = load_latest_hash_index(config.output_dir)
 
-    if edge_paths or conflict_hash_paths:
-        mgr = resource_manager or AdaptiveResourceManager()
-        hash_workers = mgr.plan_allocation(
-            "hash", len(edge_paths) + len(conflict_hash_paths), refresh_gpu=False
-        ).workers
+    # Seed caches immediately from attached ScannedFile hashes and prior timestamped JSON index
+    for f, _dt, _ds, _td, _dp in resolved_candidates:
+        if f.sha256:
+            hash_cache[f.path] = f.sha256
 
-        if edge_paths:
-            with ThreadPoolExecutor(max_workers=min(hash_workers, len(edge_paths))) as pool:
-                for p, edge_val in zip(
-                    list(edge_paths),
-                    pool.map(
-                        lambda pt: _safe_edge(pt),
-                        list(edge_paths),
-                    ),
-                ):
-                    if edge_val is not None:
-                        edge_cache[p] = edge_val
+    all_candidate_paths = edge_paths | conflict_hash_paths
+    cached_hits = 0
+    for p in all_candidate_paths:
+        root_dir = _root_for_path(p, config.input_dir, config.output_dir)
+        e_cached, s_cached = lookup_cached_hashes(hash_index, root_dir, p)
+        if e_cached is not None and p in edge_paths:
+            edge_cache[p] = e_cached
+        if s_cached is not None and p not in hash_cache:
+            hash_cache[p] = s_cached
+            cached_hits += 1
 
-        sha_targets = set(conflict_hash_paths)
-        for src_p, dst_p in same_size_pairs:
-            e1 = edge_cache.get(src_p)
-            e2 = edge_cache.get(dst_p)
-            if e1 is not None and e2 is not None and e1 == e2:
+    mgr = resource_manager or AdaptiveResourceManager()
+    uncached_edges = [p for p in edge_paths if p not in edge_cache and p not in hash_cache]
+    total_work = max(1, len(uncached_edges) + len(same_size_pairs) + len(resolved_candidates))
+    done_work = 0
+
+    if uncached_edges:
+        hash_workers = mgr.plan_allocation("hash", len(uncached_edges), refresh_gpu=False).workers
+        _emit_progress(
+            0,
+            total_work,
+            f"Checking fast file fingerprints (0/{len(uncached_edges)}, {cached_hits} cached)...",
+        )
+        with ThreadPoolExecutor(max_workers=min(hash_workers, len(uncached_edges))) as pool:
+            futs = {pool.submit(_safe_edge, p): p for p in uncached_edges}
+            for fut in as_completed(futs):
+                p = futs[fut]
+                edge_val = fut.result()
+                done_work += 1
+                if edge_val is not None:
+                    edge_cache[p] = edge_val
+                    update_hash_entry(
+                        hash_index,
+                        _root_for_path(p, config.input_dir, config.output_dir),
+                        p,
+                        edge_bytes=edge_val,
+                    )
+                if done_work % 10 == 0 or done_work == len(uncached_edges):
+                    _emit_progress(
+                        done_work,
+                        total_work,
+                        f"Fingerprinting collisions ({done_work}/{len(uncached_edges)}, {cached_hits} from history)...",
+                    )
+                if controller is not None and not controller.wait_if_paused():
+                    for rem in futs:
+                        rem.cancel()
+                    if not config.dry_run and config.output_dir.is_dir():
+                        save_timestamped_hash_index(config.output_dir, hash_index)
+                    return []
+
+    sha_targets: set[Path] = set()
+    for p in conflict_hash_paths:
+        if p not in hash_cache:
+            sha_targets.add(p)
+    for src_p, dst_p in same_size_pairs:
+        e1 = edge_cache.get(src_p)
+        e2 = edge_cache.get(dst_p)
+        edges_match = (e1 is not None and e2 is not None and e1 == e2) or (
+            src_p in hash_cache and dst_p in hash_cache
+        )
+        if edges_match or config.conflict_policy == ConflictPolicy.DECISION_QUEUE:
+            if src_p not in hash_cache:
                 sha_targets.add(src_p)
-                sha_targets.add(dst_p)
-            elif config.conflict_policy == ConflictPolicy.DECISION_QUEUE:
-                sha_targets.add(src_p)
+            if dst_p not in hash_cache:
                 sha_targets.add(dst_p)
 
-        if sha_targets:
-            sha_list = list(sha_targets)
-            with ThreadPoolExecutor(max_workers=min(hash_workers, len(sha_list))) as pool:
-                for p, sha_val in zip(sha_list, pool.map(_safe_sha256, sha_list)):
-                    if sha_val is not None:
-                        hash_cache[p] = sha_val
+    if sha_targets:
+        sha_list = list(sha_targets)
+        hash_workers = mgr.plan_allocation("hash", len(sha_list), refresh_gpu=False).workers
+        sha_done = 0
+        sha_total = len(sha_list)
+        total_work = max(1, done_work + sha_total + len(resolved_candidates))
+        _emit_progress(
+            done_work,
+            total_work,
+            f"Computing SHA-256 hashes across {min(hash_workers, sha_total)} CPU threads (0/{sha_total}, {cached_hits} cached)...",
+        )
+        with ThreadPoolExecutor(max_workers=min(hash_workers, sha_total)) as pool:
+            futs = {pool.submit(_safe_sha256, p): p for p in sha_list}
+            for fut in as_completed(futs):
+                p = futs[fut]
+                sha_val = fut.result()
+                sha_done += 1
+                done_work += 1
+                if sha_val is not None:
+                    hash_cache[p] = sha_val
+                    update_hash_entry(
+                        hash_index,
+                        _root_for_path(p, config.input_dir, config.output_dir),
+                        p,
+                        sha256=sha_val,
+                    )
+                if sha_done % 5 == 0 or sha_done == sha_total:
+                    _emit_progress(
+                        done_work,
+                        total_work,
+                        f"Hashing SHA-256 ({sha_done}/{sha_total}, {cached_hits} cached)...",
+                    )
+                if controller is not None and not controller.wait_if_paused():
+                    for rem in futs:
+                        rem.cancel()
+                    if not config.dry_run and config.output_dir.is_dir():
+                        save_timestamped_hash_index(config.output_dir, hash_index)
+                    return []
+
+    # Attach freshly computed SHA-256 onto ScannedFile objects & persist index
+    for f, _dt, _ds, _td, _dp in resolved_candidates:
+        if f.path in hash_cache and not f.sha256:
+            f.sha256 = hash_cache[f.path]
+    if not config.dry_run and config.output_dir.is_dir() and hash_index.dirty:
+        save_timestamped_hash_index(config.output_dir, hash_index)
 
     plan: list[SortPlanItem] = []
     planned_targets: dict[Path, ScannedFile] = {}
@@ -218,14 +327,16 @@ def build_sort_plan(
             hash_cache[p] = compute_sha256(p)
         return hash_cache[p]
 
-    total = len(resolved_candidates)
+    total_cands = len(resolved_candidates)
     base_action = "move" if config.operation_mode == OperationMode.MOVE else "copy"
 
     for idx, (f, resolved_dt, date_source, target_dir, dest_path) in enumerate(
         resolved_candidates, start=1
     ):
-        if progress_cb and (idx % 25 == 0 or idx == total):
-            progress_cb(idx, total)
+        if controller is not None and not controller.wait_if_paused():
+            return []
+        if idx % 50 == 0 or idx == total_cands:
+            _emit_progress(done_work + idx, done_work + total_cands, f"Finalizing preview ({idx}/{total_cands})...")
 
         try:
             if f.path.resolve() == dest_path.resolve():

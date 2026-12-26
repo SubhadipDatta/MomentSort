@@ -449,6 +449,12 @@ def scan_input_folder(
         status_cb=_meta_status,
     )
 
+    hash_idx = None
+    if output_dir and output_dir.is_dir():
+        from momentsort.core.hash_index import load_latest_hash_index
+
+        hash_idx = load_latest_hash_index(output_dir)
+
     scanned_files: list[ScannedFile] = []
     for p, size, mtime_ts in candidate_entries:
         meta_dates = dates_map.get(p, {})
@@ -456,6 +462,13 @@ def scan_input_folder(
         gps_dt = gps_map.get(p)
         tier, best_dt, best_src, gps_match = classify_file_best_date(meta_dates, fn_date, gps_dt)
         ext = p.suffix.lstrip(".").lower() or "(no_ext)"
+        cached_sha = ""
+        if hash_idx is not None and hash_idx.roots:
+            from momentsort.core.hash_index import lookup_cached_hashes
+
+            _e, s_hex = lookup_cached_hashes(hash_idx, input_dir, p)
+            if s_hex:
+                cached_sha = s_hex
         scanned_files.append(
             ScannedFile(
                 path=p,
@@ -470,6 +483,7 @@ def scan_input_folder(
                 best_date=best_dt,
                 best_source=best_src,
                 gps_matches_best=gps_match,
+                sha256=cached_sha,
             )
         )
 

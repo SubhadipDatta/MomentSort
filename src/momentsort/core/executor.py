@@ -414,6 +414,25 @@ def execute_sort_plan(
                 encoding="utf-8",
             )
             summary.manifest_path = manifest
+
+            # Merge any known file hashes into the persistent timestamped SHA index cleanly
+            from momentsort.core.hash_index import (
+                load_latest_hash_index,
+                save_timestamped_hash_index,
+                update_hash_entry,
+            )
+
+            hash_idx = load_latest_hash_index(config.output_dir)
+            for it in work_items:
+                if it.source_file.sha256:
+                    update_hash_entry(
+                        hash_idx, config.output_dir, it.dest_path, sha256=it.source_file.sha256
+                    )
+                    if it.source_file.path.exists():
+                        update_hash_entry(
+                            hash_idx, config.input_dir, it.source_file.path, sha256=it.source_file.sha256
+                        )
+            save_timestamped_hash_index(config.output_dir, hash_idx)
         except OSError:
             pass
 

@@ -68,6 +68,7 @@ from momentsort.core.scanner import (
     scan_input_folder,
 )
 from momentsort.ui.about_dialog import AboutDialog
+from momentsort.ui.completion_dialog import CompletionDialog
 from momentsort.ui.conflict_dialog import ConflictReviewDialog
 from momentsort.ui.guide_dialog import GuideDialog
 from momentsort.ui.media_preview import MediaPreviewWidget
@@ -132,25 +133,33 @@ class _ScanWorker(QThread):
 
 
 class _PlanWorker(QThread):
-    progress = Signal(int, int)
-    finished_plan = Signal(list)
+    progress = Signal(int, int, str)
+    finished_plan = Signal(list, bool)
     failed = Signal(str)
 
-    def __init__(self, files, config: SortConfig, resource_manager: AdaptiveResourceManager):
+    def __init__(
+        self,
+        files,
+        config: SortConfig,
+        resource_manager: AdaptiveResourceManager,
+        controller: ExecutionController,
+    ):
         super().__init__()
         self.files = files
         self.config = config
         self.resource_manager = resource_manager
+        self.controller = controller
 
     def run(self) -> None:
         try:
             plan = build_sort_plan(
                 self.files,
                 self.config,
-                progress_cb=lambda d, t: self.progress.emit(d, t),
+                status_cb=lambda d, t, msg: self.progress.emit(d, t, msg),
                 resource_manager=self.resource_manager,
+                controller=self.controller,
             )
-            self.finished_plan.emit(plan)
+            self.finished_plan.emit(plan, self.controller.is_stopped)
         except Exception as exc:
             self.failed.emit(str(exc))
 
@@ -218,6 +227,7 @@ class MainWindow(QMainWindow):
         self._exact_policy = ExactMatchPolicy.AUTO_SKIP
         self._last_summary: Optional[ExecutionSummary] = None
         self._exec_controller: Optional[ExecutionController] = None
+        self._plan_controller: Optional[ExecutionController] = None
         self._tour: Optional[TourOverlay] = None
         self._win32_snap_applied = False
 
@@ -662,14 +672,30 @@ class MainWindow(QMainWindow):
         outer.addWidget(scroll, stretch=1)
 
         nav = QHBoxLayout()
-        back_btn = QPushButton("←  Back to Folders")
-        back_btn.clicked.connect(lambda: self._go_to_step(0))
+        self._back_to_folders_btn = QPushButton("←  Back to Folders")
+        self._back_to_folders_btn.clicked.connect(lambda: self._go_to_step(0))
+
+        self._plan_pause_btn = QPushButton("Pause")
+        self._plan_pause_btn.setMinimumHeight(40)
+        self._plan_pause_btn.setMinimumWidth(120)
+        self._plan_pause_btn.setVisible(False)
+        self._plan_pause_btn.clicked.connect(self._toggle_pause_plan)
+
+        self._plan_cancel_btn = QPushButton("Cancel")
+        self._plan_cancel_btn.setObjectName("danger")
+        self._plan_cancel_btn.setMinimumHeight(40)
+        self._plan_cancel_btn.setMinimumWidth(110)
+        self._plan_cancel_btn.setVisible(False)
+        self._plan_cancel_btn.clicked.connect(self._cancel_plan)
+
         self._to_preview_btn = QPushButton("Build Preview and Open Media Player  →")
         self._to_preview_btn.setObjectName("primary")
         self._to_preview_btn.setMinimumHeight(40)
         self._to_preview_btn.clicked.connect(self._start_plan_and_advance)
-        nav.addWidget(back_btn)
+        nav.addWidget(self._back_to_folders_btn)
         nav.addStretch()
+        nav.addWidget(self._plan_pause_btn)
+        nav.addWidget(self._plan_cancel_btn)
         nav.addWidget(self._to_preview_btn)
         outer.addLayout(nav)
         return wrapper
@@ -1065,6 +1091,7 @@ class MainWindow(QMainWindow):
             )
 
         self._tour = TourOverlay(self.centralWidget(), steps)
+        self._tour.closed.connect(lambda: setattr(self, "_tour", None))
         self._tour.show()
 
     def showEvent(self, event) -> None:  # noqa: N802
@@ -1356,9 +1383,23 @@ class MainWindow(QMainWindow):
         self._log_edit.appendPlainText(text)
         configure_logging().info(text)
 
-    def _set_busy(self, busy: bool, executing: bool = False) -> None:
+    def _set_busy(self, busy: bool, executing: bool = False, planning: bool = False) -> None:
         self._scan_btn.setEnabled(not busy)
+        if hasattr(self, "_back_to_folders_btn"):
+            self._back_to_folders_btn.setEnabled(not busy)
+        self._to_preview_btn.setVisible(not planning)
         self._to_preview_btn.setEnabled((not busy) and (self._scan_result is not None))
+        if hasattr(self, "_plan_pause_btn"):
+            self._plan_pause_btn.setVisible(planning)
+            self._plan_pause_btn.setEnabled(planning)
+            self._plan_pause_btn.setText("Pause")
+            self._plan_pause_btn.setObjectName("")
+            self._plan_pause_btn.style().unpolish(self._plan_pause_btn)
+            self._plan_pause_btn.style().polish(self._plan_pause_btn)
+        if hasattr(self, "_plan_cancel_btn"):
+            self._plan_cancel_btn.setVisible(planning)
+            self._plan_cancel_btn.setEnabled(planning)
+            self._plan_cancel_btn.setText("Cancel")
         if hasattr(self, "_back_to_preview_btn"):
             self._back_to_preview_btn.setEnabled(not busy)
         for idx, btn in enumerate(self._nav_buttons):
@@ -1756,26 +1797,69 @@ class MainWindow(QMainWindow):
         self._save_settings()
         self._advance_after_plan = advance_to_preview
 
-        self._set_busy(True)
+        self._plan_controller = ExecutionController()
+        self._set_busy(True, planning=True)
         self._progress_bar.setRange(0, max(1, len(self._scan_result.files)))
         self._progress_bar.setValue(0)
         self._begin_op_timer("Preview", len(self._scan_result.files))
-        self._status_lbl.setText("Checking existing files via fast fingerprint + SHA-256...")
+        self._status_lbl.setText("Checking existing files via SHA-256 history + parallel hashing...")
 
-        worker = _PlanWorker(self._scan_result.files, config, self._resource_manager)
+        worker = _PlanWorker(
+            self._scan_result.files, config, self._resource_manager, self._plan_controller
+        )
         worker.progress.connect(self._on_plan_progress)
         worker.finished_plan.connect(self._on_plan_finished)
         worker.failed.connect(self._on_worker_error)
         self._worker = worker
         worker.start()
 
-    def _on_plan_progress(self, done: int, total: int) -> None:
+    def _toggle_pause_plan(self) -> None:
+        if not self._plan_controller:
+            return
+        if self._plan_controller.is_paused:
+            self._plan_controller.resume()
+            self._resume_op_timer()
+            self._plan_pause_btn.setText("Pause")
+            self._plan_pause_btn.setObjectName("")
+            self._status_lbl.setText("Resumed preview SHA-256 checks...")
+        else:
+            self._plan_controller.pause()
+            self._pause_op_timer()
+            self._plan_pause_btn.setText("Resume Preview")
+            self._plan_pause_btn.setObjectName("primary")
+            self._status_lbl.setText("Preview paused — click Resume Preview or Cancel.")
+        self._plan_pause_btn.style().unpolish(self._plan_pause_btn)
+        self._plan_pause_btn.style().polish(self._plan_pause_btn)
+
+    def _cancel_plan(self) -> None:
+        if not self._plan_controller:
+            return
+        self._plan_cancel_btn.setEnabled(False)
+        self._plan_cancel_btn.setText("Cancelling...")
+        self._plan_pause_btn.setEnabled(False)
+        self._plan_controller.stop()
+        self._status_lbl.setText("Saving completed SHA-256 index progress and cancelling preview...")
+
+    def _on_plan_progress(self, done: int, total: int, msg: str = "") -> None:
         self._update_op_timer_progress(done, total)
         self._progress_bar.setRange(0, max(1, total))
         self._progress_bar.setValue(done)
+        if msg and not (self._plan_controller and self._plan_controller.is_paused):
+            self._status_lbl.setText(msg)
 
-    def _on_plan_finished(self, plan: list[SortPlanItem]) -> None:
-        self._finish_op_timer(stopped=False)
+    def _on_plan_finished(self, plan: list[SortPlanItem], cancelled: bool = False) -> None:
+        elapsed_txt = self._finish_op_timer(stopped=cancelled)
+        self._plan_controller = None
+        self._set_busy(False, planning=False)
+        if cancelled:
+            self._progress_bar.setRange(0, 100)
+            self._progress_bar.setValue(0)
+            self._status_lbl.setText(
+                f"Preview cancelled after {elapsed_txt} (completed SHA-256 progress saved)."
+            )
+            self._log(f"Preview build cancelled after {elapsed_txt}; partial SHA index saved.")
+            return
+
         prev_included = {it.source_file.path: it.included for it in self._plan}
         for it in plan:
             if it.source_file.path in prev_included:
@@ -1786,11 +1870,10 @@ class MainWindow(QMainWindow):
         self._refresh_plan_summary_and_cards()
         self._nav_buttons[2].setEnabled(True)
         self._nav_buttons[3].setEnabled(True)
-        self._set_busy(False)
 
         pending = sum(1 for p in plan if p.action == "conflict_pending")
-        self._status_lbl.setText(f"Preview ready: {len(plan)} items ({pending} conflicts).")
-        self._log(f"Built plan for {len(plan)} files ({pending} pending conflicts).")
+        self._status_lbl.setText(f"Preview ready in {elapsed_txt}: {len(plan)} items ({pending} conflicts).")
+        self._log(f"Built plan for {len(plan)} files in {elapsed_txt} ({pending} pending conflicts).")
 
         if getattr(self, "_advance_after_plan", False):
             self._go_to_step(2)
@@ -2124,16 +2207,20 @@ class MainWindow(QMainWindow):
         done_status = f"Stopped ({summary.remaining:,} left)." if summary.stopped else f"Done{dry_note}."
         self._status_lbl.setText(f"{done_status} Errors: {len(summary.errors)}")
         self._log(msg)
-        QMessageBox.information(
-            self,
-            "MomentSort Stopped" if summary.stopped else "MomentSort Complete",
-            msg,
-        )
+        out_path = Path(self._output_edit.text().strip()) if self._output_edit.text().strip() else None
+        CompletionDialog(
+            summary=summary,
+            elapsed_text=total_elapsed,
+            output_dir=out_path,
+            dry_run=self._dry_run_chk.isChecked(),
+            parent=self,
+        ).exec()
 
     def _on_worker_error(self, err: str) -> None:
         self._finish_op_timer(stopped=True)
         self._exec_controller = None
-        self._set_busy(False, executing=False)
+        self._plan_controller = None
+        self._set_busy(False, executing=False, planning=False)
         self._progress_bar.setRange(0, 100)
         self._progress_bar.setValue(0)
         self._status_lbl.setText("Error occurred.")

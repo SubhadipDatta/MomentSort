@@ -267,3 +267,50 @@ def test_storage_aware_transfer_strategy_and_usb_mtp_throttling(tmp_path: Path):
     assert mtp_prof.kind == StorageKind.PHONE_OR_NETWORK
     assert mtp_prof.ideal_workers == 1
     assert mtp_prof.buffer_bytes == 512 * 1024
+
+
+def test_persistent_hash_index_merge_invalidation_and_plan_cancel(tmp_path: Path):
+    from momentsort.core.hash_index import load_latest_hash_index, lookup_cached_hashes
+
+    in_dir = tmp_path / "in"
+    out_dir = tmp_path / "out"
+    (in_dir / "A").mkdir(parents=True)
+    (in_dir / "B").mkdir(parents=True)
+    (out_dir / "2025" / "July").mkdir(parents=True)
+
+    f1 = in_dir / "A" / "IMG_20250715_120000.jpg"
+    f2 = in_dir / "B" / "IMG_20250715_120000.jpg"
+    f1.write_bytes(b"same-content-bytes-123")
+    f2.write_bytes(b"same-content-bytes-123")
+
+    mgr = AdaptiveResourceManager(mode=PerformanceMode.AUTO_TURBO)
+    res1 = scan_input_folder(in_dir, out_dir, resource_manager=mgr)
+    cfg = SortConfig(input_dir=in_dir, output_dir=out_dir, included_extensions=["jpg"])
+    plan1 = build_sort_plan(res1.files, cfg, resource_manager=mgr)
+    assert len(plan1) == 2
+
+    # Persistent timestamped index should now exist under output/.momentsort_logs
+    idx_files = list((out_dir / ".momentsort_logs").glob("momentsort_index_*.json"))
+    assert len(idx_files) == 1
+
+    loaded_idx = load_latest_hash_index(out_dir)
+    _edge, cached_sha = lookup_cached_hashes(loaded_idx, in_dir, f1)
+    assert cached_sha is not None and len(cached_sha) == 64
+
+    # Rescanning attaches cached SHA-256 on f1 immediately
+    res2 = scan_input_folder(in_dir, out_dir, resource_manager=mgr)
+    f1_rescan = next(sf for sf in res2.files if sf.path == f1)
+    assert f1_rescan.sha256 == cached_sha
+
+    # Modify f2 outside the software -> stale cache MUST invalidate and recompute!
+    f2.write_bytes(b"modified-external-bytes-99999")
+    res3 = scan_input_folder(in_dir, out_dir, resource_manager=mgr)
+    plan3 = build_sort_plan(res3.files, cfg, resource_manager=mgr)
+    actions3 = {it.source_file.path: it.action for it in plan3}
+    assert actions3[f2] == "conflict_pending"
+
+    # Cancellation via ExecutionController during Preview Build returns cleanly
+    ctrl = ExecutionController()
+    ctrl.stop()
+    cancelled_plan = build_sort_plan(res3.files, cfg, resource_manager=mgr, controller=ctrl)
+    assert cancelled_plan == []

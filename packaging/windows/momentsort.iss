@@ -1,6 +1,6 @@
 ; Inno Setup Script for MomentSort (Windows 10/11 x64)
 #define MyAppName "MomentSort"
-#define MyAppVersion "0.5.1"
+#define MyAppVersion "0.5.2"
 #define MyAppPublisher "Subhadip Datta & Antigravity"
 #define MyAppURL "https://github.com/SubhadipDatta/MomentSort"
 #define MyAppExeName "MomentSort.exe"
@@ -24,12 +24,19 @@ OutputBaseFilename=MomentSort-Setup-win64
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
+WizardImageFile=..\..\assets\installer_wizard.bmp
+WizardSmallImageFile=..\..\assets\installer_small.bmp
+WizardImageStretch=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequiredOverridesAllowed=dialog
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Messages]
+WelcomeLabel1=Welcome to MomentSort
+WelcomeLabel2=MomentSort v{#MyAppVersion} will be installed on your computer with its bundled isolated Python & ExifTool engine (no separate downloads needed).%n%nClick Next to continue, or Cancel to exit Setup.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked

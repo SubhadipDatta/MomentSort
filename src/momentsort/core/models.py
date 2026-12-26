@@ -85,6 +85,7 @@ class ScannedFile:
     best_date: Optional[datetime] = None
     best_source: str = "No Date Found"
     gps_matches_best: bool = False
+    sha256: str = ""
 
 
 @dataclass

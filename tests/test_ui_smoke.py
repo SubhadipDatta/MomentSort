@@ -5,6 +5,8 @@ from datetime import date, datetime
 from pathlib import Path
 
 from PIL import Image
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from momentsort.core.executor import execute_sort_plan
@@ -13,6 +15,7 @@ from momentsort.core.models import (
     ConflictItem,
     DateTier,
     ExactMatchPolicy,
+    ExecutionSummary,
     ScanResult,
     ScannedFile,
     SortConfig,
@@ -20,6 +23,7 @@ from momentsort.core.models import (
 from momentsort.core.planner import build_sort_plan
 from momentsort.core.scanner import compute_tier_summaries
 from momentsort.ui.about_dialog import AboutDialog
+from momentsort.ui.completion_dialog import CompletionDialog
 from momentsort.ui.conflict_dialog import ConflictReviewDialog
 from momentsort.ui.guide_dialog import GuideDialog
 from momentsort.ui.main_window import MainWindow, _format_duration
@@ -125,10 +129,19 @@ def test_momentsort_ui_workflow_dynamic_junk_and_tour(tmp_path: Path):
     # Mutually exclusive tier list: PDF is unchecked, so ONLY Camera Date Taken appears!
     assert list(win._tier_checkboxes.keys()) == [DateTier.CAMERA_TAKEN]
 
-    # Test Interactive Tour launches and steps cleanly
+    # Test Interactive Tour steps through Filter scroll cards and closes via Esc cleanly
     win._start_interactive_tour()
     assert win._tour is not None
-    win._tour.finish()
+    for _ in range(len(win._tour._steps) - 1):
+        win._tour._next()
+        card_geo = win._tour._card.geometry()
+        assert win._tour.rect().contains(card_geo)
+    QTest.keyClick(win._tour, Qt.Key.Key_Escape)
+    assert win._tour is None
+
+    # Test themed CompletionDialog
+    comp = CompletionDialog(ExecutionSummary(copied=5, skipped_identical=2), "00:04", out_dir, parent=win)
+    comp.close()
 
     cfg = SortConfig(
         input_dir=tmp_path,
@@ -140,7 +153,11 @@ def test_momentsort_ui_workflow_dynamic_junk_and_tour(tmp_path: Path):
     assert win._plan_model.rowCount() == 1
     assert win._pause_btn.isHidden() is True
     assert win._stop_btn.isHidden() is True
+    assert win._plan_pause_btn.isHidden() is True
+    assert win._plan_cancel_btn.isHidden() is True
     assert "Keep and" not in win._exact_btns[ExactMatchPolicy.DELETE_SOURCE_DUPLICATE].text()
+    win._on_plan_finished([], cancelled=True)
+    assert win._plan_model.rowCount() == 1
     win._plan_model.toggle_row(0)
     assert plan[0].included is False
     summary = execute_sort_plan(plan, cfg)
