@@ -466,11 +466,12 @@ def _fast_copy_with_metadata(
             copied = False
     elif sys.platform.startswith("linux"):
         try:
-            import fcntl
+            if src.stat().st_dev == dst.parent.stat().st_dev:
+                import fcntl
 
-            with src.open("rb") as fsrc, dst.open("wb") as fdst:
-                fcntl.ioctl(fdst.fileno(), _FICLONE_IOCTL, fsrc.fileno())
-            copied = True
+                with src.open("rb") as fsrc, dst.open("wb") as fdst:
+                    fcntl.ioctl(fdst.fileno(), _FICLONE_IOCTL, fsrc.fileno())
+                copied = True
         except Exception:
             copied = False
 
@@ -483,7 +484,15 @@ def _fast_copy_with_metadata(
                 shutil.copyfileobj(fsrc, fdst, length=max(65536, buffer_bytes))
 
     if preserve_ts:
-        shutil.copystat(src, dst, follow_symlinks=True)
+        try:
+            shutil.copystat(src, dst, follow_symlinks=True)
+        except OSError:
+            # FAT32 / exFAT / SMB / MTP mounts can reject chmod/xattr while allowing mtime updates
+            try:
+                st = src.stat()
+                os.utime(dst, ns=(st.st_atime_ns, st.st_mtime_ns))
+            except OSError:
+                pass
 
 
 def _transfer_file(

@@ -25,7 +25,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMenu,
-    QMessageBox,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
@@ -77,6 +76,7 @@ from momentsort.ui.theme import (
     build_stylesheet,
     get_app_icon,
 )
+from momentsort.ui.widgets.alert_dialog import ask_confirm, show_error, show_info, show_warning
 from momentsort.ui.widgets.icons import svg_icon
 from momentsort.ui.widgets.media_chart import MediaChartCard
 from momentsort.ui.widgets.pill_flow import ChipGroupWidget
@@ -1271,12 +1271,12 @@ class MainWindow(QMainWindow):
     def _open_logs_folder(self) -> None:
         out_text = self._output_edit.text().strip()
         if not out_text:
-            QMessageBox.information(self, "Logs Folder", "Select an Output Folder first.")
+            show_info(self, "Logs Folder", "Select an Output Folder first.")
             return
         logs_dir = Path(out_text) / ".momentsort_logs"
         target = logs_dir if logs_dir.is_dir() else Path(out_text)
         if not target.exists():
-            QMessageBox.information(self, "Logs Folder", f"Folder does not exist yet:\n{target}")
+            show_info(self, "Logs Folder", f"Folder does not exist yet:\n{target}")
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(target.resolve())))
 
@@ -1323,7 +1323,7 @@ class MainWindow(QMainWindow):
         try:
             data = json.loads(Path(chosen).read_text(encoding="utf-8"))
         except Exception as exc:
-            QMessageBox.critical(self, "Load Profile Failed", str(exc))
+            show_error(self, "Load Profile Failed", str(exc))
             return
 
         self._input_edit.setText(data.get("input_dir", ""))
@@ -1581,15 +1581,15 @@ class MainWindow(QMainWindow):
         in_dir = Path(self._input_edit.text().strip())
         out_dir = Path(self._output_edit.text().strip())
         if not in_dir.is_dir():
-            QMessageBox.warning(self, "Invalid Input", "Please select a valid Input Folder.")
+            show_warning(self, "Invalid Input", "Please select a valid Input Folder.")
             return None
         if not str(out_dir):
-            QMessageBox.warning(self, "Invalid Output", "Please select an Output Folder.")
+            show_warning(self, "Invalid Output", "Please select an Output Folder.")
             return None
 
         ok, msg = validate_folder_template(self._template_edit.text())
         if not ok:
-            QMessageBox.warning(self, "Invalid Folder Template", msg)
+            show_warning(self, "Invalid Folder Template", msg)
             return None
 
         d_from, d_to = self._timeline_card.selected_range()
@@ -1618,10 +1618,10 @@ class MainWindow(QMainWindow):
     def _start_scan(self) -> None:
         in_text = self._input_edit.text().strip()
         if not in_text or not Path(in_text).is_dir():
-            QMessageBox.warning(self, "Invalid Input", "Please select a valid Input Folder first.")
+            show_warning(self, "Invalid Input", "Please select a valid Input Folder first.")
             return
         if not self._output_edit.text().strip():
-            QMessageBox.warning(self, "Invalid Output", "Please select an Output Folder first.")
+            show_warning(self, "Invalid Output", "Please select an Output Folder first.")
             return
 
         self._save_settings()
@@ -1781,7 +1781,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ Plan -> Step 3
     def _start_plan_and_advance(self) -> None:
         if not self._ext_chips.selected_keys():
-            QMessageBox.information(
+            show_info(
                 self,
                 "No File Formats Selected",
                 "Select at least one file format pill (such as JPG or MP4) before building the preview.",
@@ -2053,26 +2053,27 @@ class MainWindow(QMainWindow):
                 return
 
         if config.operation_mode == OperationMode.MOVE and not config.dry_run:
-            reply = QMessageBox.question(
+            if not ask_confirm(
                 self,
                 "Confirm Move Operation",
-                "You selected MOVE mode (selected original files will be moved out of the Input folder).\nContinue?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            )
-            if reply != QMessageBox.StandardButton.Yes:
+                "You selected MOVE mode — selected original files will be moved out of the Input folder.\n\nContinue?",
+                confirm_text="Yes, Move Files",
+                cancel_text="Cancel",
+            ):
                 return
 
         if config.exact_match_policy == ExactMatchPolicy.DELETE_SOURCE_DUPLICATE and not config.dry_run:
             dup_cnt = sum(1 for it in self._plan if it.included and it.action == "delete_duplicate")
             if dup_cnt > 0:
-                reply = QMessageBox.question(
+                if not ask_confirm(
                     self,
                     "Confirm Duplicate Cleanup",
-                    f"{dup_cnt:,} verified 100% identical duplicate file(s) in Input will be deleted "
-                    "because matching copies already exist in Output.\nContinue?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                )
-                if reply != QMessageBox.StandardButton.Yes:
+                    f"{dup_cnt:,} verified 100% identical duplicate file(s) in Input will be permanently "
+                    "removed because matching copies already exist in Output.\n\nContinue?",
+                    confirm_text="Delete Duplicates",
+                    cancel_text="Cancel",
+                    destructive=True,
+                ):
                     return
 
         from momentsort.core.resource_manager import plan_transfer_strategy
@@ -2217,6 +2218,17 @@ class MainWindow(QMainWindow):
             parent=self,
         ).exec()
 
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if hasattr(self, "_media_preview"):
+            self._media_preview.release_media()
+        if self._exec_controller is not None:
+            self._exec_controller.request_stop()
+        if self._plan_controller is not None:
+            self._plan_controller.request_stop()
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.wait(1500)
+        super().closeEvent(event)
+
     def _on_worker_error(self, err: str) -> None:
         self._finish_op_timer(stopped=True)
         self._exec_controller = None
@@ -2226,4 +2238,4 @@ class MainWindow(QMainWindow):
         self._progress_bar.setValue(0)
         self._status_lbl.setText("Error occurred.")
         self._log(f"ERROR: {err}")
-        QMessageBox.critical(self, "MomentSort Error", err)
+        show_error(self, "MomentSort Error", err)

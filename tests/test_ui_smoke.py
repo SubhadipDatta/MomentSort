@@ -164,9 +164,20 @@ def test_momentsort_ui_workflow_dynamic_junk_and_tour(tmp_path: Path):
     QTest.keyClick(win._tour, Qt.Key.Key_Escape)
     assert win._tour is None
 
-    # Test themed CompletionDialog
+    # Test themed CompletionDialog & ModernAlertDialog (dark & offwhite)
+    from momentsort.ui.widgets.alert_dialog import ModernAlertDialog
+
     comp = CompletionDialog(ExecutionSummary(copied=5, skipped_identical=2), "00:04", out_dir, parent=win)
     comp.close()
+    alert = ModernAlertDialog(
+        "Confirm Move Operation",
+        "You selected MOVE mode. Continue?",
+        kind="question",
+        confirm_text="Yes, Move Files",
+        cancel_text="Cancel",
+        parent=win,
+    )
+    alert.close()
 
     cfg = SortConfig(
         input_dir=tmp_path,

@@ -36,7 +36,10 @@ if [[ "$DOWNLOADED" == "1" ]]; then
   fi
 fi
 
-# Fallback: copy system exiftool + Perl modules if pre-installed on runner/machine
+# Fallback: install or copy system exiftool + Perl modules if exiftool.org was unreachable
+if ! command -v exiftool >/dev/null 2>&1 && [[ "$(uname -s)" == "Darwin" ]] && command -v brew >/dev/null 2>&1; then
+  HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install exiftool || true
+fi
 if command -v exiftool >/dev/null 2>&1; then
   SYS_ET="$(command -v exiftool)"
   rm -rf "$TARGET_DIR"

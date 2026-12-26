@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Cross-Platform Intelligent Photo &amp; Video Organizer</b><br>
-  Camera metadata waterfall • Adaptive ≥70% Multi-CPU engine • Native kernel-speed Copy/Move • Timeline range filter • Inline video playback • SHA-256 deduplication
+  Camera metadata waterfall • Adaptive ≥70% Multi-CPU engine • Native kernel-speed Copy/Move • Calendar &amp; Timeline date range • Inline video playback • SHA-256 deduplication
 </p>
 
 <p align="center">
@@ -71,7 +71,7 @@ Pre-built standalone binaries are built natively for **64-bit x64** and **ARM64*
 Four guided steps — also accessible anytime inside the app via **Guide** (animated walkthrough) or **Interactive Tour**:
 
 1. **Folders & Layout** — Select your **Input Folder** and **Output Folder**, pick **Copy (Safe)** or **Move**, and choose a clean layout such as `2026/June` (`{YYYY}/{MMMM}`). Already organized folders in Output merge safely without overwriting identically matched files.
-2. **Filter & Timeline** — MomentSort scans folders and reads EXIF/QuickTime metadata in parallel (`>=70%` adaptive CPU usage). Toggle file formats (`JPG`, `HEIC`, `RAW`, `MP4`, `MOV`, etc.), uncheck any detected junk (`Screenshots`, `.trush`, `.trashed`, `Thumbs.db`), drag the **Timeline Date Range Slider**, and choose which capture-date tiers to include.
+2. **Filter & Calendar Date Range** — MomentSort scans folders and reads EXIF/QuickTime metadata in parallel (`>=70%` adaptive CPU usage). Toggle file formats (`JPG`, `HEIC`, `RAW`, `MP4`, `MOV`, etc.), uncheck any detected junk (`Screenshots`, `.trush`, `.trashed`, `Thumbs.db`), drag the **Timeline Slider** or open the **Hotel-Booking Calendar Picker** (click or type `YYYY-MM-DD` start/end dates), and choose which capture-date tiers to include.
 3. **Preview & Media Player** — Filter cards by **All**, **Photos**, **Videos**, **File Modified**, **Identical**, or **Conflicts**, inspect photos or play videos directly inside the app, and uncheck any individual file you want to skip.
 4. **Organize & Summary** — Choose what happens when filenames match (**Compare Side-by-Side**, **Overwrite**, **Skip**, or **Keep Both**) and when **SHA-256** hashes match 100% identically (**Auto-Skip**, **Skip & Delete Duplicate from Input**, **Send to Review**, or **Overwrite**). Click **Start Sorting Now** — folders are created just-in-time only for transferred files, and you can **Pause**, **Resume**, or **Stop** safely at any point.
 

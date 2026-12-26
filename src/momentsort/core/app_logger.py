@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import platform
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -12,7 +13,7 @@ def get_log_file_path() -> Path:
     """Return OS-appropriate user-local path for MomentSort's diagnostic log."""
     if os.name == "nt":
         base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
-    elif os.uname().sysname == "Darwin":  # type: ignore[attr-defined]
+    elif platform.system() == "Darwin":
         base = Path.home() / "Library" / "Logs"
     else:
         base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state"))

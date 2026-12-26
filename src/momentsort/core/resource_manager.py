@@ -6,8 +6,10 @@ import ctypes
 import math
 import os
 import platform
+import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -246,6 +248,29 @@ def get_memory_mb() -> tuple[int, int]:
         except Exception:
             pass
 
+    if platform.system() == "Darwin":
+        try:
+            tot_bytes = int(
+                subprocess.check_output(
+                    ["sysctl", "-n", "hw.memsize"], text=True, timeout=0.6, stderr=subprocess.DEVNULL
+                ).strip()
+            )
+            tot_mb = max(512, tot_bytes // (1024 * 1024))
+            avail_mb = tot_mb // 2
+            vm = subprocess.check_output(["vm_stat"], text=True, timeout=0.6, stderr=subprocess.DEVNULL)
+            page_m = re.search(r"page size of (\d+) bytes", vm)
+            page_sz = int(page_m.group(1)) if page_m else 4096
+            free_pages = 0
+            for key in ("Pages free", "Pages inactive", "Pages speculative"):
+                m = re.search(rf"{key}:\s+(\d+)", vm)
+                if m:
+                    free_pages += int(m.group(1))
+            if free_pages > 0:
+                avail_mb = max(256, min(tot_mb, (free_pages * page_sz) // (1024 * 1024)))
+            return tot_mb, avail_mb
+        except Exception:
+            pass
+
     return 8192, 4096
 
 
@@ -407,7 +432,7 @@ _MACOS_CACHE_LOCK = threading.Lock()
 
 def _macos_volume_info(path: Path) -> StorageProfile:
     """Inspect macOS volume mount point & `diskutil info` (cached per volume, zero repeat overhead)."""
-    abs_str = os.path.abspath(str(path))
+    abs_str = os.path.realpath(str(path))
     parts = Path(abs_str).parts
     vol_key = str(Path("/Volumes") / parts[2]) if len(parts) >= 3 and parts[1] == "Volumes" else "/"
 
@@ -425,13 +450,14 @@ def _macos_volume_info(path: Path) -> StorageProfile:
             stderr=subprocess.DEVNULL,
         )
         low = out.lower()
-        is_internal = "internal:                 yes" in low or "device location:         internal" in low
-        is_ssd = "solid state:              yes" in low
-        is_hdd = "solid state:              no" in low
-        is_rem = "removable media:          removable" in low
-        if "protocol:                 secure digital" in low or (is_rem and not is_internal):
+        is_internal = bool(
+            re.search(r"internal:\s*yes", low) or re.search(r"device\s+location:\s*internal", low)
+        )
+        is_hdd = bool(re.search(r"solid\s+state:\s*no", low))
+        is_rem = bool(re.search(r"removable\s+media:\s*removable", low))
+        if re.search(r"protocol:\s*secure\s+digital", low) or (is_rem and not is_internal):
             prof = _storage_defaults(StorageKind.SD_OR_USB_FLASH, "SD/USB", True, False)
-        elif "usb" in low:
+        elif re.search(r"protocol:\s*usb", low) or "usb" in low:
             if is_hdd:
                 prof = _storage_defaults(StorageKind.EXTERNAL_HDD, "USB", True, True)
             else:
@@ -492,7 +518,7 @@ def classify_storage(path: Path) -> StorageProfile:
             return _storage_defaults(StorageKind.INTERNAL_HDD, bus, False, True)
         return _storage_defaults(StorageKind.INTERNAL_SSD, bus, False, False)
 
-    if sys.platform.startswith("linux") if "sys" in globals() else platform.system() == "Linux":
+    if sys.platform.startswith("linux"):
         rotational, removable, bus = _linux_block_device_info(path)
         if bus == "Network/MTP":
             return _storage_defaults(StorageKind.PHONE_OR_NETWORK, "Network/MTP", True, None)

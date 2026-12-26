@@ -26,9 +26,9 @@ _SLIDES = [
         "Test Mode simulates everything safely without modifying any files.",
     ),
     (
-        "2. Smart Camera Dates, Dynamic Filters & Timeline",
+        "2. Smart Camera Dates, Dynamic Filters & Calendar Range",
         "MomentSort focuses on Camera Date Taken first, only showing fallback tiers if needed. "
-        "Drag the timeline slider to pick a date range and toggle formats or detected junk with one click.",
+        "Open the Calendar Picker to click or type exact Start & End dates, drag the timeline, and toggle formats or detected junk.",
     ),
     (
         "3. Card Preview & Built-in Video Player",
