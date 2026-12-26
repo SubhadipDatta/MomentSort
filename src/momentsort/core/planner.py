@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from momentsort.core.date_parser import FILENAME_TAG_KEY, format_relative_folder
 from momentsort.core.models import (
@@ -20,6 +21,23 @@ from momentsort.core.models import (
     SortPlanItem,
 )
 from momentsort.core.scanner import matches_ignore_pattern
+
+if TYPE_CHECKING:
+    from momentsort.core.resource_manager import AdaptiveResourceManager
+
+
+def _safe_edge(path: Path) -> Optional[bytes]:
+    try:
+        return quick_edge_fingerprint(path)
+    except OSError:
+        return None
+
+
+def _safe_sha256(path: Path) -> Optional[str]:
+    try:
+        return compute_sha256(path)
+    except OSError:
+        return None
 
 
 def quick_edge_fingerprint(path: Path, edge_bytes: int = 65536) -> bytes:
@@ -81,8 +99,11 @@ def build_sort_plan(
     files: list[ScannedFile],
     config: SortConfig,
     progress_cb: Optional[Callable[[int, int], None]] = None,
+    resource_manager: Optional[AdaptiveResourceManager] = None,
 ) -> list[SortPlanItem]:
-    """Build a deterministic execution plan for filtered files and classify collisions."""
+    """Build a deterministic execution plan using parallel edge + SHA-256 verification."""
+    from momentsort.core.resource_manager import AdaptiveResourceManager
+
     allowed_exts = {e.strip().lower().lstrip(".") for e in config.included_extensions if e.strip()}
     ignore_pats = [p.strip().lower() for p in config.ignore_patterns if p.strip()]
 
@@ -96,25 +117,15 @@ def build_sort_plan(
             continue
         filtered.append(f)
 
-    plan: list[SortPlanItem] = []
-    planned_targets: dict[Path, ScannedFile] = {}
-    reserved_paths: set[Path] = set()
-    hash_cache: dict[Path, str] = {}
+    # Precompute date resolution + target destinations to enable parallel collision hashing
+    resolved_candidates: list[tuple[ScannedFile, Optional[datetime], str, Path, Path]] = []
+    edge_paths: set[Path] = set()
+    same_size_pairs: list[tuple[Path, Path]] = []
+    conflict_hash_paths: set[Path] = set()
+    first_seen_target: dict[Path, ScannedFile] = {}
 
-    def _get_hash(p: Path) -> str:
-        if p not in hash_cache:
-            hash_cache[p] = compute_sha256(p)
-        return hash_cache[p]
-
-    total = len(filtered)
-    base_action = "move" if config.operation_mode == OperationMode.MOVE else "copy"
-
-    for idx, f in enumerate(filtered, start=1):
-        if progress_cb and (idx % 25 == 0 or idx == total):
-            progress_cb(idx, total)
-
+    for f in filtered:
         resolved_dt, date_source = resolve_file_date(f, config.tag_priority)
-
         if resolved_dt is None:
             if not config.include_undated:
                 continue
@@ -132,6 +143,89 @@ def build_sort_plan(
         )
         target_dir = config.output_dir / rel_folder
         dest_path = target_dir / f.path.name
+        resolved_candidates.append((f, resolved_dt, date_source, target_dir, dest_path))
+
+        compare_p: Optional[Path] = None
+        if dest_path.exists():
+            compare_p = dest_path
+        elif dest_path in first_seen_target:
+            compare_p = first_seen_target[dest_path].path
+        else:
+            first_seen_target[dest_path] = f
+
+        if compare_p is not None and compare_p != f.path:
+            try:
+                if f.size_bytes == compare_p.stat().st_size and f.size_bytes >= 0:
+                    edge_paths.add(f.path)
+                    edge_paths.add(compare_p)
+                    same_size_pairs.append((f.path, compare_p))
+                elif config.conflict_policy == ConflictPolicy.DECISION_QUEUE:
+                    conflict_hash_paths.add(f.path)
+                    conflict_hash_paths.add(compare_p)
+            except OSError:
+                pass
+
+    edge_cache: dict[Path, bytes] = {}
+    hash_cache: dict[Path, str] = {}
+
+    if edge_paths or conflict_hash_paths:
+        mgr = resource_manager or AdaptiveResourceManager()
+        hash_workers = mgr.plan_allocation(
+            "hash", len(edge_paths) + len(conflict_hash_paths), refresh_gpu=False
+        ).workers
+
+        if edge_paths:
+            with ThreadPoolExecutor(max_workers=min(hash_workers, len(edge_paths))) as pool:
+                for p, edge_val in zip(
+                    list(edge_paths),
+                    pool.map(
+                        lambda pt: _safe_edge(pt),
+                        list(edge_paths),
+                    ),
+                ):
+                    if edge_val is not None:
+                        edge_cache[p] = edge_val
+
+        sha_targets = set(conflict_hash_paths)
+        for src_p, dst_p in same_size_pairs:
+            e1 = edge_cache.get(src_p)
+            e2 = edge_cache.get(dst_p)
+            if e1 is not None and e2 is not None and e1 == e2:
+                sha_targets.add(src_p)
+                sha_targets.add(dst_p)
+            elif config.conflict_policy == ConflictPolicy.DECISION_QUEUE:
+                sha_targets.add(src_p)
+                sha_targets.add(dst_p)
+
+        if sha_targets:
+            sha_list = list(sha_targets)
+            with ThreadPoolExecutor(max_workers=min(hash_workers, len(sha_list))) as pool:
+                for p, sha_val in zip(sha_list, pool.map(_safe_sha256, sha_list)):
+                    if sha_val is not None:
+                        hash_cache[p] = sha_val
+
+    plan: list[SortPlanItem] = []
+    planned_targets: dict[Path, ScannedFile] = {}
+    reserved_paths: set[Path] = set()
+
+    def _get_edge(p: Path) -> bytes:
+        if p not in edge_cache:
+            edge_cache[p] = quick_edge_fingerprint(p)
+        return edge_cache[p]
+
+    def _get_hash(p: Path) -> str:
+        if p not in hash_cache:
+            hash_cache[p] = compute_sha256(p)
+        return hash_cache[p]
+
+    total = len(resolved_candidates)
+    base_action = "move" if config.operation_mode == OperationMode.MOVE else "copy"
+
+    for idx, (f, resolved_dt, date_source, target_dir, dest_path) in enumerate(
+        resolved_candidates, start=1
+    ):
+        if progress_cb and (idx % 25 == 0 or idx == total):
+            progress_cb(idx, total)
 
         try:
             if f.path.resolve() == dest_path.resolve():
@@ -178,7 +272,7 @@ def build_sort_plan(
 
         # Fast path: size + 64KB edge bytes before full SHA-256
         if f.size_bytes == dest_size and dest_size >= 0:
-            if quick_edge_fingerprint(f.path) == quick_edge_fingerprint(compare_path):
+            if _get_edge(f.path) == _get_edge(compare_path):
                 src_hash = _get_hash(f.path)
                 dst_hash = _get_hash(compare_path)
                 same_hash = src_hash == dst_hash

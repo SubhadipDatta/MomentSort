@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import fnmatch
 import os
-from collections import Counter
+import threading
+import time
+from collections import Counter, deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from momentsort.core.date_parser import FILENAME_TAG_KEY, parse_date_from_filename
 from momentsort.core.exiftool_client import extract_dates_for_files, friendly_tag_name
@@ -20,10 +23,14 @@ from momentsort.core.models import (
     ScannedFile,
 )
 
+if TYPE_CHECKING:
+    from momentsort.core.resource_manager import AdaptiveResourceManager
+
 # Priority-ordered tag keys within each mutually exclusive date tier
 CAMERA_TAKEN_TAGS = (
     "EXIF:DateTimeOriginal",
     "ExifIFD:DateTimeOriginal",
+    "IFD0:DateTimeOriginal",
     "QuickTime:MediaCreateDate",
     "QuickTime:CreationDate",
     "RIFF:DateTimeOriginal",
@@ -34,6 +41,7 @@ CAMERA_TAKEN_TAGS = (
 DATE_CREATED_TAGS = (
     "EXIF:CreateDate",
     "ExifIFD:CreateDate",
+    "IFD0:CreateDate",
     "IPTC:DateCreated",
     "XMP:DateCreated",
     "XMP-photoshop:DateCreated",
@@ -243,6 +251,47 @@ def _is_subpath(child: Path, parent: Path) -> bool:
         return False
 
 
+def _scan_single_dir(
+    current: Path,
+    input_dir: Path,
+    resolved_output: Optional[Path],
+    patterns: list[str],
+    recursive: bool,
+) -> tuple[int, list[tuple[Path, int, float]], list[Path], list[Path]]:
+    """Scan one directory with os.scandir and return `(seen, entries, ignored, child_dirs)`."""
+    seen = 0
+    entries: list[tuple[Path, int, float]] = []
+    ignored: list[Path] = []
+    child_dirs: list[Path] = []
+    try:
+        with os.scandir(current) as it:
+            for entry in it:
+                entry_path = Path(entry.path)
+                if entry.is_dir(follow_symlinks=False):
+                    if not recursive:
+                        continue
+                    if resolved_output and _is_subpath(entry_path, resolved_output):
+                        continue
+                    rel_dir = entry_path.relative_to(input_dir)
+                    if matches_ignore_pattern(rel_dir, patterns):
+                        continue
+                    child_dirs.append(entry_path)
+                elif entry.is_file(follow_symlinks=False):
+                    seen += 1
+                    rel = entry_path.relative_to(input_dir)
+                    if matches_ignore_pattern(rel, patterns):
+                        ignored.append(entry_path)
+                    else:
+                        try:
+                            st = entry.stat(follow_symlinks=False)
+                            entries.append((entry_path, st.st_size, st.st_mtime))
+                        except OSError:
+                            entries.append((entry_path, 0, datetime.now().timestamp()))
+    except OSError:
+        pass
+    return seen, entries, ignored, child_dirs
+
+
 def _fast_walk_scandir(
     root_dir: Path,
     input_dir: Path,
@@ -251,38 +300,81 @@ def _fast_walk_scandir(
     recursive: bool,
     candidate_entries: list[tuple[Path, int, float]],
     ignored_files: list[Path],
+    scan_workers: int = 1,
 ) -> int:
-    """Fast recursive os.scandir walker caching file size and mtime directly."""
-    seen = 0
-    stack = [root_dir]
-    while stack:
-        current = stack.pop()
-        try:
-            with os.scandir(current) as it:
-                for entry in it:
-                    entry_path = Path(entry.path)
-                    if entry.is_dir(follow_symlinks=False):
-                        if not recursive:
-                            continue
-                        if resolved_output and _is_subpath(entry_path, resolved_output):
-                            continue
-                        rel_dir = entry_path.relative_to(input_dir)
-                        if matches_ignore_pattern(rel_dir, patterns):
-                            continue
-                        stack.append(entry_path)
-                    elif entry.is_file(follow_symlinks=False):
-                        seen += 1
-                        rel = entry_path.relative_to(input_dir)
-                        if matches_ignore_pattern(rel, patterns):
-                            ignored_files.append(entry_path)
-                        else:
-                            try:
-                                st = entry.stat(follow_symlinks=False)
-                                candidate_entries.append((entry_path, st.st_size, st.st_mtime))
-                            except OSError:
-                                candidate_entries.append((entry_path, 0, datetime.now().timestamp()))
-        except OSError:
-            continue
+    """Parallel recursive os.scandir walker caching file size and mtime directly."""
+    seen, root_entries, root_ignored, child_dirs = _scan_single_dir(
+        root_dir, input_dir, resolved_output, patterns, recursive
+    )
+    candidate_entries.extend(root_entries)
+    ignored_files.extend(root_ignored)
+
+    if not recursive or not child_dirs:
+        candidate_entries.sort(key=lambda item: str(item[0]))
+        ignored_files.sort(key=lambda p: str(p))
+        return seen
+
+    if scan_workers <= 1:
+        stack = list(child_dirs)
+        while stack:
+            cur = stack.pop()
+            s, e, ign, ch = _scan_single_dir(
+                cur, input_dir, resolved_output, patterns, recursive
+            )
+            seen += s
+            candidate_entries.extend(e)
+            ignored_files.extend(ign)
+            stack.extend(ch)
+        candidate_entries.sort(key=lambda item: str(item[0]))
+        ignored_files.sort(key=lambda p: str(p))
+        return seen
+
+    dir_queue: deque[Path] = deque(child_dirs)
+    active_dirs = 0
+    cond = threading.Condition()
+    total_lock = threading.Lock()
+    workers = max(1, min(16, scan_workers))
+
+    def _walk_worker() -> None:
+        nonlocal seen, active_dirs
+        local_seen = 0
+        local_entries: list[tuple[Path, int, float]] = []
+        local_ignored: list[Path] = []
+
+        while True:
+            with cond:
+                while not dir_queue and active_dirs > 0:
+                    cond.wait(timeout=0.05)
+                if not dir_queue and active_dirs == 0:
+                    break
+                cur = dir_queue.popleft()
+                active_dirs += 1
+
+            s, e, ign, ch = _scan_single_dir(
+                cur, input_dir, resolved_output, patterns, recursive
+            )
+            local_seen += s
+            local_entries.extend(e)
+            local_ignored.extend(ign)
+
+            with cond:
+                if ch:
+                    dir_queue.extend(ch)
+                active_dirs -= 1
+                cond.notify_all()
+
+        with total_lock:
+            seen += local_seen
+            candidate_entries.extend(local_entries)
+            ignored_files.extend(local_ignored)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = [pool.submit(_walk_worker) for _ in range(workers)]
+        for fut in futs:
+            fut.result()
+
+    candidate_entries.sort(key=lambda item: str(item[0]))
+    ignored_files.sort(key=lambda p: str(p))
     return seen
 
 
@@ -293,10 +385,18 @@ def scan_input_folder(
     ignore_patterns: Optional[list[str]] = None,
     exiftool_path: Optional[str] = None,
     progress_cb: Optional[Callable[[str, int, int], None]] = None,
+    resource_manager: Optional[AdaptiveResourceManager] = None,
 ) -> ScanResult:
-    """Scan `input_dir`, apply ignore filters, collect extensions, and classify date tiers."""
+    """Scan `input_dir` using adaptive multi-CPU concurrency and classify date tiers."""
+    from momentsort.core.resource_manager import AdaptiveResourceManager
+
     if not input_dir.is_dir():
         raise FileNotFoundError(f"Input folder does not exist: {input_dir}")
+
+    t_start = time.perf_counter()
+    mgr = resource_manager or AdaptiveResourceManager()
+    hw_snap = mgr.snapshot(refresh_gpu=True)
+    walk_alloc = mgr.plan_allocation("scandir", max(16, hw_snap.cpu_count), refresh_gpu=False)
 
     patterns = [p.strip().lower() for p in (ignore_patterns or []) if p.strip()]
     resolved_output = output_dir.resolve() if output_dir else None
@@ -305,7 +405,11 @@ def scan_input_folder(
     ignored_files: list[Path] = []
 
     if progress_cb:
-        progress_cb("Scanning folders...", 0, 0)
+        progress_cb(
+            f"Scanning folders ({walk_alloc.workers}/{hw_snap.cpu_count} CPU threads)...",
+            0,
+            0,
+        )
 
     total_seen = _fast_walk_scandir(
         root_dir=input_dir,
@@ -315,6 +419,7 @@ def scan_input_folder(
         recursive=recursive,
         candidate_entries=candidate_entries,
         ignored_files=ignored_files,
+        scan_workers=walk_alloc.workers,
     )
 
     candidate_paths = [p for p, _sz, _mt in candidate_entries]
@@ -323,14 +428,25 @@ def scan_input_folder(
         ext = p.suffix.lstrip(".").lower() or "(no_ext)"
         ext_counts[ext] += 1
 
+    latest_status_msg = [f"Reading camera metadata (0/{len(candidate_paths)})..."]
+
+    def _meta_status(done: int, total: int, active_w: int, cpus: int, busy: float) -> None:
+        latest_status_msg[0] = (
+            f"Reading metadata ({done:,}/{total:,}) — {active_w}/{cpus} CPU workers (CPU {busy:.0f}%)"
+        )
+
     def _meta_progress(done: int, total: int) -> None:
         if progress_cb:
-            progress_cb(f"Reading camera metadata ({done}/{total})...", done, total)
+            progress_cb(latest_status_msg[0], done, total)
 
+    et_telemetry: dict[str, object] = {}
     dates_map, gps_map, exiftool_ok, exiftool_ver, resolved_exe = extract_dates_for_files(
         candidate_paths,
         exiftool_path=exiftool_path,
         progress_cb=_meta_progress,
+        resource_manager=mgr,
+        telemetry_out=et_telemetry,
+        status_cb=_meta_status,
     )
 
     scanned_files: list[ScannedFile] = []
@@ -361,6 +477,14 @@ def scan_input_folder(
     tier_summaries = compute_tier_summaries(scanned_files)
     sorted_ext_counts = dict(sorted(ext_counts.items(), key=lambda kv: (-kv[1], kv[0])))
 
+    elapsed = round(time.perf_counter() - t_start, 3)
+    workers_used = int(et_telemetry.get("workers_used", 1) or 1)
+    worker_peak = int(et_telemetry.get("worker_peak", workers_used) or workers_used)
+    gpu_note = f" • GPU: {hw_snap.gpu_name}" if hw_snap.gpu_name else ""
+    hw_summary = (
+        f"{worker_peak}/{hw_snap.cpu_count} CPU workers • {hw_snap.ram_avail_mb:,} MB free RAM{gpu_note}"
+    )
+
     return ScanResult(
         input_dir=input_dir,
         total_files_seen=total_seen,
@@ -372,4 +496,9 @@ def scan_input_folder(
         exiftool_available=exiftool_ok,
         exiftool_version=exiftool_ver,
         exiftool_path=resolved_exe,
+        scan_duration_sec=elapsed,
+        workers_used=workers_used,
+        worker_peak=worker_peak,
+        cpu_count=hw_snap.cpu_count,
+        hardware_summary=hw_summary,
     )

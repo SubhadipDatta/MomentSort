@@ -9,7 +9,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from momentsort.core.models import (
     ConflictDecision,
@@ -19,6 +19,9 @@ from momentsort.core.models import (
     SortPlanItem,
 )
 from momentsort.core.planner import next_available_name
+
+if TYPE_CHECKING:
+    from momentsort.core.resource_manager import AdaptiveResourceManager
 
 _COPY_BUFFER_BYTES = 4 * 1024 * 1024  # 4 MiB stream buffer for large videos/RAWs
 
@@ -53,8 +56,10 @@ def execute_sort_plan(
     config: SortConfig,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
     max_workers: Optional[int] = None,
+    resource_manager: Optional[AdaptiveResourceManager] = None,
 ) -> ExecutionSummary:
-    """Execute a resolved sort plan across worker threads while preserving metadata."""
+    """Execute a resolved sort plan across adaptive CPU workers while preserving metadata."""
+    from momentsort.core.resource_manager import AdaptiveResourceManager
     summary = ExecutionSummary()
     log_entries: list[dict[str, str]] = []
     total = len(plan)
@@ -93,7 +98,11 @@ def execute_sort_plan(
 
     lock = threading.Lock()
     done_count = total - len(work_items)
-    workers = max_workers or min(4, max(1, (os.cpu_count() or 2)))
+    if max_workers is not None:
+        workers = max(1, max_workers)
+    else:
+        mgr = resource_manager or AdaptiveResourceManager()
+        workers = mgr.plan_allocation("transfer", max(1, len(work_items))).workers
 
     def _run_one(item: SortPlanItem) -> tuple[SortPlanItem, Optional[Path], Optional[str]]:
         src = item.source_file.path

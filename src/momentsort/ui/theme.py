@@ -391,6 +391,20 @@ QPushButton#chipIgnore:checked {
     border: 1px solid #fca5a5;
 }
 
+QPushButton#perfPill {
+    background-color: #eaf5f0;
+    color: #145942;
+    border: 1px solid #9bd3be;
+    border-radius: 11px;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QPushButton#perfPill:hover {
+    background-color: #dff0e8;
+}
+
 QProgressBar {
     background-color: #e2e7e4;
     border: none;
@@ -762,6 +776,20 @@ QPushButton#chipIgnore:checked {
     background-color: #3b1d1f;
     color: #f8b4b4;
     border: 1px solid #b94a4a;
+}
+
+QPushButton#perfPill {
+    background-color: #1b332b;
+    color: #a7e3ce;
+    border: 1px solid #2e6b54;
+    border-radius: 11px;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QPushButton#perfPill:hover {
+    background-color: #224136;
 }
 
 QProgressBar {

@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from momentsort import __app_name__, __version__
 from momentsort.core.exiftool_client import find_exiftool_executable
+from momentsort.core.resource_manager import AdaptiveResourceManager
 from momentsort.ui.theme import get_logo_pixmap
 
 PORTFOLIO_URL = "https://subhadipdatta.github.io/"
@@ -79,6 +80,10 @@ class AboutDialog(QDialog):
             if detected_exif and exiftool_version
             else (detected_exif or "Built-in Pillow EXIF + File Stat Fallback")
         )
+        hw = AdaptiveResourceManager().snapshot(refresh_gpu=True)
+        gpu_str = hw.gpu_name or "Standard Display Adapter"
+        if hw.gpu_vram_total_mb:
+            gpu_str += f" ({hw.gpu_vram_total_mb:,} MB VRAM)"
 
         browser = QTextBrowser()
         browser.setOpenExternalLinks(True)
@@ -90,10 +95,12 @@ class AboutDialog(QDialog):
                   <a href="{PORTFOLIO_URL}">{PORTFOLIO_URL}</a></li>
               <li><b>Antigravity</b> — AI Architecture &amp; Engineering Partner</li>
             </ul>
-            <h3>Bundled Runtime &amp; Environment</h3>
+            <h3>Bundled Runtime &amp; Hardware</h3>
             <ul>
               <li><b>App Version:</b> {__version__}</li>
               <li><b>Operating System:</b> {platform.system()} {platform.release()} ({platform.machine()})</li>
+              <li><b>CPU / Parallel Pool:</b> {hw.cpu_count} Logical Cores (Adaptive ≥70% Scaling)</li>
+              <li><b>GPU Hardware Decode:</b> {gpu_str}</li>
               <li><b>Bundled Python:</b> {sys.version.split()[0]} (Isolated)</li>
               <li><b>Qt / PySide6:</b> {PYSIDE_VERSION}</li>
               <li><b>ExifTool Engine:</b> {exif_str}</li>

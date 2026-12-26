@@ -3,25 +3,35 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import queue
 import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from PIL import Image, UnidentifiedImageError
 
 from momentsort.core.date_parser import parse_metadata_date
 
+if TYPE_CHECKING:
+    from momentsort.core.resource_manager import AdaptiveResourceManager
+
 # Priority-ordered human-readable names for ExifTool group-qualified tags
 TAG_FRIENDLY_NAMES: dict[str, str] = {
     "EXIF:DateTimeOriginal": "Date Taken (Camera EXIF)",
     "ExifIFD:DateTimeOriginal": "Date Taken (Camera EXIF)",
+    "IFD0:DateTimeOriginal": "Date Taken (Camera EXIF)",
     "EXIF:CreateDate": "Date Created (EXIF)",
     "ExifIFD:CreateDate": "Date Created (EXIF)",
+    "IFD0:CreateDate": "Date Created (EXIF)",
     "EXIF:ModifyDate": "Date Modified (EXIF)",
     "IFD0:ModifyDate": "File Edit Date (EXIF)",
     "QuickTime:MediaCreateDate": "Video Recorded (QuickTime/MP4)",
@@ -286,42 +296,231 @@ def read_dates_python_fallback(path: Path) -> dict[str, datetime]:
     return dates
 
 
+def _read_python_fallback_parallel(
+    paths: list[Path],
+    workers: int,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+) -> dict[Path, dict[str, datetime]]:
+    """Run Pillow EXIF + file timestamp extraction concurrently across worker threads."""
+    total = len(paths)
+    results: dict[Path, dict[str, datetime]] = {}
+    if total == 0:
+        return results
+
+    if workers <= 1 or total <= 8:
+        for idx, p in enumerate(paths, start=1):
+            results[p] = read_dates_python_fallback(p)
+            if progress_cb and (idx % 25 == 0 or idx == total):
+                progress_cb(idx, total)
+        return results
+
+    lock = threading.Lock()
+    done = 0
+
+    def _job(batch: list[Path]) -> None:
+        nonlocal done
+        local = {p: read_dates_python_fallback(p) for p in batch}
+        with lock:
+            results.update(local)
+            done += len(batch)
+            cur_done = done
+        if progress_cb:
+            progress_cb(cur_done, total)
+
+    chunk_sz = max(4, min(32, math.ceil(total / (workers * 2))))
+    chunks = [paths[i : i + chunk_sz] for i in range(0, total, chunk_sz)]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = [pool.submit(_job, ch) for ch in chunks]
+        for fut in futs:
+            fut.result()
+    return results
+
+
 def extract_dates_for_files(
     paths: list[Path],
     exiftool_path: Optional[str] = None,
-    chunk_size: int = 120,
+    chunk_size: int = 32,
     progress_cb: Optional[Callable[[int, int], None]] = None,
+    resource_manager: Optional[AdaptiveResourceManager] = None,
+    max_workers: Optional[int] = None,
+    telemetry_out: Optional[dict[str, object]] = None,
+    status_cb: Optional[Callable[[int, int, int, int, float], None]] = None,
 ) -> tuple[dict[Path, dict[str, datetime]], dict[Path, date], bool, Optional[str], Optional[str]]:
     """
-    Extract date metadata and GPS dates for all paths.
+    Extract date metadata and GPS dates for all paths using an adaptive multi-CPU pool.
 
     Returns (path_to_dates, path_to_gps_date, exiftool_available, exiftool_version, resolved_exe).
     """
+    from momentsort.core.resource_manager import AdaptiveResourceManager
+
+    mgr = resource_manager or AdaptiveResourceManager()
     exe = find_exiftool_executable(exiftool_path)
     total = len(paths)
     results: dict[Path, dict[str, datetime]] = {}
     gps_dates: dict[Path, date] = {}
 
+    if total == 0:
+        snap = mgr.snapshot(refresh_gpu=False)
+        if telemetry_out is not None:
+            telemetry_out.update(
+                {"workers_used": 1, "worker_peak": 1, "cpu_count": snap.cpu_count}
+            )
+        return results, gps_dates, bool(exe), None, exe
+
     if exe:
-        try:
-            with ExifToolSession(exe) as et:
-                version = et.get_version()
-                for idx in range(0, total, chunk_size):
-                    chunk = paths[idx : idx + chunk_size]
-                    batch_map, gps_map = et.read_metadata_batch(chunk)
-                    for p in chunk:
-                        results[p] = batch_map.get(p) or read_dates_python_fallback(p)
-                        if p in gps_map:
-                            gps_dates[p] = gps_map[p]
-                    if progress_cb:
-                        progress_cb(min(idx + len(chunk), total), total)
-            return results, gps_dates, True, version, exe
-        except Exception:
-            pass
+        alloc = mgr.plan_allocation("exiftool", total, refresh_gpu=True)
+        initial_workers = (
+            max(1, min(max_workers, total)) if max_workers is not None else alloc.workers
+        )
+        pool_size = initial_workers if max_workers is not None else alloc.max_pool_workers
 
-    for idx, p in enumerate(paths, start=1):
-        results[p] = read_dates_python_fallback(p)
-        if progress_cb and (idx % 25 == 0 or idx == total):
-            progress_cb(idx, total)
+        if pool_size <= 1 or total <= 8:
+            try:
+                single_chunk = max(32, chunk_size)
+                with ExifToolSession(exe) as et:
+                    version = et.get_version()
+                    for idx in range(0, total, single_chunk):
+                        chunk = paths[idx : idx + single_chunk]
+                        batch_map, gps_map = et.read_metadata_batch(chunk)
+                        for p in chunk:
+                            results[p] = batch_map.get(p) or read_dates_python_fallback(p)
+                            if p in gps_map:
+                                gps_dates[p] = gps_map[p]
+                        done_now = min(idx + len(chunk), total)
+                        if status_cb:
+                            status_cb(done_now, total, 1, alloc.cpu_count, alloc.cpu_busy_pct)
+                        if progress_cb:
+                            progress_cb(done_now, total)
+                if telemetry_out is not None:
+                    telemetry_out.update(
+                        {
+                            "workers_used": 1,
+                            "worker_peak": 1,
+                            "cpu_count": alloc.cpu_count,
+                        }
+                    )
+                return results, gps_dates, True, version, exe
+            except Exception:
+                results.clear()
+                gps_dates.clear()
 
+        else:
+            # Adaptive dynamic chunk queue across parallel persistent ExifTool workers
+            target_chunk = max(12, min(40, math.ceil(total / max(1, initial_workers * 3))))
+            chunk_q: queue.Queue[list[Path]] = queue.Queue()
+            for idx in range(0, total, target_chunk):
+                chunk_q.put(paths[idx : idx + target_chunk])
+
+            cond = threading.Condition()
+            active_limit = initial_workers
+            peak_workers = initial_workers
+            done_count = 0
+            last_sample_ts = time.monotonic()
+            last_cpu_busy = alloc.cpu_busy_pct
+            version_holder: list[Optional[str]] = [None]
+            fatal_errors: list[Exception] = []
+            stop_all = False
+
+            def _maybe_rebalance() -> tuple[int, float]:
+                nonlocal active_limit, peak_workers, last_sample_ts, last_cpu_busy
+                now = time.monotonic()
+                if max_workers is not None or (now - last_sample_ts) < 1.0:
+                    return active_limit, last_cpu_busy
+                last_sample_ts = now
+                remaining = max(1, total - done_count)
+                new_alloc = mgr.plan_allocation("exiftool", remaining, refresh_gpu=False)
+                new_limit = max(1, min(pool_size, new_alloc.workers))
+                last_cpu_busy = new_alloc.cpu_busy_pct
+                if new_limit != active_limit:
+                    active_limit = new_limit
+                    if active_limit > peak_workers:
+                        peak_workers = active_limit
+                    cond.notify_all()
+                return active_limit, last_cpu_busy
+
+            def _worker(slot_id: int) -> None:
+                nonlocal done_count, stop_all
+                with cond:
+                    while not stop_all and slot_id >= active_limit and not chunk_q.empty():
+                        cond.wait(timeout=0.35)
+                        _maybe_rebalance()
+                    if stop_all or chunk_q.empty():
+                        return
+
+                try:
+                    with ExifToolSession(exe) as et:
+                        if slot_id == 0:
+                            version_holder[0] = et.get_version()
+                        while True:
+                            with cond:
+                                if stop_all:
+                                    return
+                                cur_lim, cur_busy = _maybe_rebalance()
+                                while not stop_all and slot_id >= cur_lim and not chunk_q.empty():
+                                    cond.wait(timeout=0.35)
+                                    cur_lim, cur_busy = _maybe_rebalance()
+                                if stop_all:
+                                    return
+                            try:
+                                chunk = chunk_q.get_nowait()
+                            except queue.Empty:
+                                with cond:
+                                    cond.notify_all()
+                                return
+
+                            batch_map, gps_map = et.read_metadata_batch(chunk)
+                            local_dates: dict[Path, dict[str, datetime]] = {}
+                            for p in chunk:
+                                local_dates[p] = batch_map.get(p) or read_dates_python_fallback(p)
+
+                            with cond:
+                                results.update(local_dates)
+                                gps_dates.update(gps_map)
+                                done_count += len(chunk)
+                                cur_done = done_count
+                                cur_active, cur_busy = _maybe_rebalance()
+                                cur_workers = min(cur_active, max(1, pool_size))
+                            if status_cb:
+                                status_cb(cur_done, total, cur_workers, alloc.cpu_count, cur_busy)
+                            if progress_cb:
+                                progress_cb(cur_done, total)
+                except Exception as exc:
+                    with cond:
+                        fatal_errors.append(exc)
+                        stop_all = True
+                        cond.notify_all()
+
+            with ThreadPoolExecutor(max_workers=pool_size) as pool:
+                futures = [pool.submit(_worker, s) for s in range(pool_size)]
+                for fut in futures:
+                    fut.result()
+
+            if not fatal_errors and len(results) == total:
+                if telemetry_out is not None:
+                    telemetry_out.update(
+                        {
+                            "workers_used": active_limit,
+                            "worker_peak": peak_workers,
+                            "cpu_count": alloc.cpu_count,
+                        }
+                    )
+                return results, gps_dates, True, version_holder[0], exe
+            results.clear()
+            gps_dates.clear()
+
+    py_alloc = mgr.plan_allocation("python_meta", total, refresh_gpu=False)
+    py_workers = (
+        max(1, min(max_workers, total)) if max_workers is not None else py_alloc.workers
+    )
+    results = _read_python_fallback_parallel(paths, workers=py_workers, progress_cb=progress_cb)
+    if status_cb:
+        status_cb(total, total, py_workers, py_alloc.cpu_count, py_alloc.cpu_busy_pct)
+    if telemetry_out is not None:
+        telemetry_out.update(
+            {
+                "workers_used": py_workers,
+                "worker_peak": py_workers,
+                "cpu_count": py_alloc.cpu_count,
+            }
+        )
     return results, gps_dates, False, None, None

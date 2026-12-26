@@ -100,6 +100,11 @@ class ScanResult:
     exiftool_available: bool
     exiftool_version: Optional[str] = None
     exiftool_path: Optional[str] = None
+    scan_duration_sec: float = 0.0
+    workers_used: int = 1
+    worker_peak: int = 1
+    cpu_count: int = 1
+    hardware_summary: str = ""
 
 
 @dataclass

@@ -1,0 +1,146 @@
+"""Tests for adaptive >=70% multi-CPU scaling, parallel metadata scan, and SHA-256 planning."""
+
+from datetime import datetime
+from pathlib import Path
+
+from PIL import Image
+
+from momentsort.core.models import (
+    ConflictDecision,
+    ConflictPolicy,
+    ExactMatchPolicy,
+    SortConfig,
+)
+from momentsort.core.planner import build_sort_plan
+from momentsort.core.resource_manager import (
+    AdaptiveResourceManager,
+    HardwareProfile,
+    PerformanceMode,
+    compute_adaptive_workers,
+)
+from momentsort.core.scanner import scan_input_folder
+
+
+def test_adaptive_workers_guarantees_seventy_percent_when_idle():
+    idle_20 = HardwareProfile(
+        cpu_count=20,
+        cpu_busy_pct=12.0,
+        cpu_available_pct=88.0,
+        ram_total_mb=32768,
+        ram_avail_mb=16384,
+        gpu_name="NVIDIA RTX A1000 Laptop GPU",
+        gpu_vendor="NVIDIA",
+        gpu_busy_pct=0.0,
+        gpu_vram_total_mb=4096,
+        gpu_vram_free_mb=3900,
+        gpu_hw_decode_ready=True,
+    )
+    alloc = compute_adaptive_workers(idle_20, workload="exiftool", total_items=500, mode=PerformanceMode.AUTO_TURBO)
+    assert alloc.workers >= 14  # >= 70% of 20 CPUs
+    assert alloc.target_pct >= 70.0
+    assert alloc.workers <= 19  # Leaves headroom for desktop UI
+
+    # Verify 4-core & 8-core edge cases
+    idle_8 = HardwareProfile(8, 10.0, 90.0, 16384, 8192)
+    assert compute_adaptive_workers(idle_8, "exiftool", 200).workers >= 6
+    idle_4 = HardwareProfile(4, 10.0, 90.0, 8192, 4096)
+    assert compute_adaptive_workers(idle_4, "exiftool", 200).workers >= 3
+
+
+def test_adaptive_workers_scales_down_under_cpu_gpu_and_ram_pressure():
+    heavy_cpu = HardwareProfile(
+        cpu_count=20,
+        cpu_busy_pct=70.0,
+        cpu_available_pct=30.0,
+        ram_total_mb=32768,
+        ram_avail_mb=12000,
+        gpu_busy_pct=10.0,
+    )
+    idle_20 = HardwareProfile(
+        cpu_count=20,
+        cpu_busy_pct=10.0,
+        cpu_available_pct=90.0,
+        ram_total_mb=32768,
+        ram_avail_mb=12000,
+        gpu_busy_pct=10.0,
+    )
+    alloc_busy = compute_adaptive_workers(heavy_cpu, "exiftool", 500)
+    alloc_idle = compute_adaptive_workers(idle_20, "exiftool", 500)
+    assert 2 <= alloc_busy.workers < alloc_idle.workers
+
+    # Heavy GPU thermal pressure also moderates worker burst
+    heavy_gpu = HardwareProfile(
+        cpu_count=20,
+        cpu_busy_pct=20.0,
+        cpu_available_pct=80.0,
+        ram_total_mb=32768,
+        ram_avail_mb=12000,
+        gpu_busy_pct=92.0,
+    )
+    light_gpu = HardwareProfile(
+        cpu_count=20,
+        cpu_busy_pct=20.0,
+        cpu_available_pct=80.0,
+        ram_total_mb=32768,
+        ram_avail_mb=12000,
+        gpu_busy_pct=5.0,
+    )
+    assert compute_adaptive_workers(heavy_gpu, "exiftool", 500).workers <= compute_adaptive_workers(light_gpu, "exiftool", 500).workers
+
+    # Tight free RAM protects ExifTool Perl processes against OOM
+    low_ram = HardwareProfile(20, 10.0, 90.0, 4096, 700)
+    assert compute_adaptive_workers(low_ram, "exiftool", 500).workers <= 3
+
+    # Balanced and Full Boost respect configured modes
+    assert (
+        compute_adaptive_workers(idle_20, "exiftool", 500, PerformanceMode.BALANCED).workers
+        < compute_adaptive_workers(idle_20, "exiftool", 500, PerformanceMode.FULL_BOOST).workers
+    )
+
+
+def test_parallel_nested_scan_and_parallel_plan(tmp_path: Path):
+    in_dir = tmp_path / "in"
+    out_dir = tmp_path / "out"
+    (in_dir / "TripA").mkdir(parents=True)
+    (in_dir / "TripB" / "Day2").mkdir(parents=True)
+    (out_dir / "2025" / "July").mkdir(parents=True)
+
+    sample = tmp_path / "_template.jpg"
+    img = Image.new("RGB", (24, 24), (20, 110, 80))
+    exif = img.getexif()
+    exif[36867] = "2025:07:10 14:20:00"
+    img.save(sample, exif=exif)
+    raw = sample.read_bytes()
+
+    # Create 60 nested JPEGs to trigger parallel scandir + multi-ExifTool pool
+    for idx in range(60):
+        parent = (in_dir / "TripA") if idx % 2 == 0 else (in_dir / "TripB" / "Day2")
+        (parent / f"DSC_{idx:04d}.jpg").write_bytes(raw)
+
+    # Pre-populate 1 identical and 1 modified collision in Output
+    (out_dir / "2025" / "July" / "DSC_0000.jpg").write_bytes(raw)
+    (out_dir / "2025" / "July" / "DSC_0001.jpg").write_bytes(b"different-existing-bytes")
+
+    mgr = AdaptiveResourceManager(mode=PerformanceMode.AUTO_TURBO)
+    res = scan_input_folder(in_dir, out_dir, resource_manager=mgr)
+
+    assert len(res.files) == 60
+    assert res.cpu_count >= 1
+    if res.cpu_count >= 4 and res.exiftool_available:
+        assert res.worker_peak >= 2
+    assert all(f.best_date == datetime(2025, 7, 10, 14, 20, 0) for f in res.files)
+
+    cfg = SortConfig(
+        input_dir=in_dir,
+        output_dir=out_dir,
+        included_extensions=["jpg"],
+        conflict_policy=ConflictPolicy.DECISION_QUEUE,
+        exact_match_policy=ExactMatchPolicy.AUTO_SKIP,
+    )
+    plan = build_sort_plan(res.files, cfg, resource_manager=mgr)
+    actions = {item.source_file.path.name: item for item in plan}
+    assert len(plan) == 60
+    assert actions["DSC_0000.jpg"].action == "skip_identical"
+    assert actions["DSC_0001.jpg"].action == "conflict_pending"
+    assert actions["DSC_0001.jpg"].conflict is not None
+    actions["DSC_0001.jpg"].conflict.decision = ConflictDecision.KEEP_BOTH

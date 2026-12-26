@@ -21,6 +21,7 @@ from momentsort.ui.about_dialog import AboutDialog
 from momentsort.ui.conflict_dialog import ConflictReviewDialog
 from momentsort.ui.guide_dialog import GuideDialog
 from momentsort.ui.main_window import MainWindow
+from momentsort.ui.performance_dialog import PerformanceDialog
 
 
 def _get_app() -> QApplication:
@@ -48,6 +49,11 @@ def test_momentsort_ui_workflow_dynamic_junk_and_tour(tmp_path: Path):
     assert "Visual Guide" in guide.windowTitle()
     guide._go_slide(2)
     guide.close()
+
+    perf = PerformanceDialog(win._resource_manager, parent=win)
+    assert "CPUs" in perf._alloc_lbl.text()
+    perf.close()
+    assert "CPUs" in win._perf_btn.text()
 
     img1 = tmp_path / "IMG_20260615_100000.png"
     pdf1 = tmp_path / "doc.pdf"

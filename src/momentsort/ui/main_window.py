@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import date
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QSettings, QSize, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QSettings, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
@@ -57,6 +58,7 @@ from momentsort.core.models import (
     SortPlanItem,
 )
 from momentsort.core.planner import build_sort_plan
+from momentsort.core.resource_manager import AdaptiveResourceManager, PerformanceMode
 from momentsort.core.scanner import (
     compute_tier_summaries,
     matches_ignore_pattern,
@@ -66,6 +68,7 @@ from momentsort.ui.about_dialog import AboutDialog
 from momentsort.ui.conflict_dialog import ConflictReviewDialog
 from momentsort.ui.guide_dialog import GuideDialog
 from momentsort.ui.media_preview import MediaPreviewWidget
+from momentsort.ui.performance_dialog import PerformanceDialog
 from momentsort.ui.theme import (
     build_stylesheet,
     get_app_icon,
@@ -91,12 +94,14 @@ class _ScanWorker(QThread):
         output_dir: Optional[Path],
         recursive: bool,
         exiftool_path: Optional[str],
+        resource_manager: AdaptiveResourceManager,
     ):
         super().__init__()
         self.input_dir = input_dir
         self.output_dir = output_dir
         self.recursive = recursive
         self.exiftool_path = exiftool_path
+        self.resource_manager = resource_manager
 
     def run(self) -> None:
         try:
@@ -107,6 +112,7 @@ class _ScanWorker(QThread):
                 ignore_patterns=[],
                 exiftool_path=self.exiftool_path,
                 progress_cb=lambda msg, d, t: self.progress.emit(msg, d, t),
+                resource_manager=self.resource_manager,
             )
             self.finished_scan.emit(result)
         except Exception as exc:
@@ -118,10 +124,11 @@ class _PlanWorker(QThread):
     finished_plan = Signal(list)
     failed = Signal(str)
 
-    def __init__(self, files, config: SortConfig):
+    def __init__(self, files, config: SortConfig, resource_manager: AdaptiveResourceManager):
         super().__init__()
         self.files = files
         self.config = config
+        self.resource_manager = resource_manager
 
     def run(self) -> None:
         try:
@@ -129,6 +136,7 @@ class _PlanWorker(QThread):
                 self.files,
                 self.config,
                 progress_cb=lambda d, t: self.progress.emit(d, t),
+                resource_manager=self.resource_manager,
             )
             self.finished_plan.emit(plan)
         except Exception as exc:
@@ -140,10 +148,16 @@ class _ExecuteWorker(QThread):
     finished_exec = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, plan: list[SortPlanItem], config: SortConfig):
+    def __init__(
+        self,
+        plan: list[SortPlanItem],
+        config: SortConfig,
+        resource_manager: AdaptiveResourceManager,
+    ):
         super().__init__()
         self.plan = plan
         self.config = config
+        self.resource_manager = resource_manager
 
     def run(self) -> None:
         try:
@@ -151,6 +165,7 @@ class _ExecuteWorker(QThread):
                 self.plan,
                 self.config,
                 progress_cb=lambda d, t, msg: self.progress.emit(d, t, msg),
+                resource_manager=self.resource_manager,
             )
             self.finished_exec.emit(summary)
         except Exception as exc:
@@ -169,6 +184,12 @@ class MainWindow(QMainWindow):
         self.resize(1240, 820)
 
         self._settings = QSettings("MomentSort", "MomentSort")
+        saved_perf = str(self._settings.value("performance_mode", PerformanceMode.AUTO_TURBO.value))
+        try:
+            perf_mode = PerformanceMode(saved_perf)
+        except ValueError:
+            perf_mode = PerformanceMode.AUTO_TURBO
+        self._resource_manager = AdaptiveResourceManager(mode=perf_mode)
         self._exiftool_custom_path: Optional[str] = self._settings.value("exiftool_path", None)
         self._exiftool_version: Optional[str] = None
         self._scan_result: Optional[ScanResult] = None
@@ -187,8 +208,10 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._load_settings()
         self._update_template_preview()
+        self._update_perf_badge(refresh_gpu=False)
         self._sync_theme_visuals()
         self._go_to_step(0)
+        QTimer.singleShot(200, self._warm_hardware_telemetry)
 
     # ------------------------------------------------------------------ Popover Menu
     def _build_popover_menu(self) -> QMenu:
@@ -207,6 +230,8 @@ class MainWindow(QMainWindow):
 
         act_locate = QAction("Locate Custom ExifTool...", self)
         act_locate.triggered.connect(self._browse_exiftool)
+        act_perf = QAction("Adaptive Performance Engine...", self)
+        act_perf.triggered.connect(self._open_performance_dialog)
         act_reset = QAction("Reset Settings to Defaults", self)
         act_reset.triggered.connect(self._reset_settings)
 
@@ -243,6 +268,7 @@ class MainWindow(QMainWindow):
         menu.addAction(act_logs)
         menu.addSeparator()
         menu.addAction(act_locate)
+        menu.addAction(act_perf)
         menu.addAction(act_reset)
         menu.addSeparator()
         menu.addAction(act_guide)
@@ -346,14 +372,20 @@ class MainWindow(QMainWindow):
         foot.setObjectName("footerbar")
         lay = QHBoxLayout(foot)
         lay.setContentsMargins(18, 8, 6, 8)
+        lay.setSpacing(10)
         self._status_lbl = QLabel("Select Input and Output folders to begin.")
         self._status_lbl.setObjectName("subheading")
+        self._perf_btn = QPushButton("Engine: Auto ≥70%")
+        self._perf_btn.setObjectName("perfPill")
+        self._perf_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._perf_btn.clicked.connect(self._open_performance_dialog)
         self._progress_bar = QProgressBar()
-        self._progress_bar.setFixedWidth(240)
+        self._progress_bar.setFixedWidth(220)
         self._progress_bar.setValue(0)
         grip = QSizeGrip(self)
         grip.setFixedSize(16, 16)
         lay.addWidget(self._status_lbl, stretch=1)
+        lay.addWidget(self._perf_btn)
         lay.addWidget(self._progress_bar)
         lay.addWidget(grip, alignment=Qt.AlignmentFlag.AlignBottom)
         return foot
@@ -990,6 +1022,37 @@ class MainWindow(QMainWindow):
             parent=self,
         ).exec()
 
+    def _warm_hardware_telemetry(self) -> None:
+        def _probe() -> None:
+            self._resource_manager.snapshot(refresh_gpu=True)
+
+        threading.Thread(target=_probe, daemon=True).start()
+        QTimer.singleShot(1600, lambda: self._update_perf_badge(refresh_gpu=False))
+
+    def _update_perf_badge(self, refresh_gpu: bool = False) -> None:
+        snap = self._resource_manager.snapshot(refresh_gpu=refresh_gpu)
+        alloc = self._resource_manager.plan_allocation("exiftool", 500, refresh_gpu=False)
+        mode_lbl = {
+            PerformanceMode.AUTO_TURBO: "Auto ≥70%",
+            PerformanceMode.FULL_BOOST: "Max 90%",
+            PerformanceMode.BALANCED: "Balanced 50%",
+        }[self._resource_manager.mode]
+        gpu_short = f" • {snap.gpu_vendor}" if snap.gpu_vendor else ""
+        self._perf_btn.setText(f"{alloc.workers}/{alloc.cpu_count} CPUs ({mode_lbl}){gpu_short}")
+        gpu_tip = snap.gpu_name or "Standard display adapter"
+        self._perf_btn.setToolTip(
+            f"Adaptive Multi-CPU Pool: {alloc.reason}\n"
+            f"Memory: {snap.ram_avail_mb:,} MB free / {snap.ram_total_mb:,} MB total\n"
+            f"GPU: {gpu_tip}\nClick to configure concurrency policy."
+        )
+
+    def _open_performance_dialog(self) -> None:
+        dlg = PerformanceDialog(self._resource_manager, parent=self)
+        dlg.modeChanged.connect(lambda val: self._settings.setValue("performance_mode", val))
+        dlg.exec()
+        self._settings.setValue("performance_mode", self._resource_manager.mode.value)
+        self._update_perf_badge()
+
     def _open_diagnostic_log(self) -> None:
         log_path = get_log_file_path()
         if not log_path.exists():
@@ -1323,6 +1386,7 @@ class MainWindow(QMainWindow):
             output_dir=out_dir,
             recursive=self._recursive_chk.isChecked(),
             exiftool_path=self._exiftool_custom_path,
+            resource_manager=self._resource_manager,
         )
         worker.progress.connect(self._on_scan_progress)
         worker.finished_scan.connect(self._on_scan_finished)
@@ -1374,8 +1438,21 @@ class MainWindow(QMainWindow):
 
         self._nav_buttons[1].setEnabled(True)
         self._set_busy(False)
-        self._status_lbl.setText(f"Scanned {len(result.files)} files. Adjust filters or timeline, then click Build Preview.")
-        self._log(f"Scanned {len(result.files)} files across {len(result.extension_counts)} extensions.")
+        self._update_perf_badge()
+        speed_note = ""
+        if result.scan_duration_sec > 0 and result.files:
+            fps = len(result.files) / max(0.05, result.scan_duration_sec)
+            speed_note = (
+                f" in {result.scan_duration_sec:.2f}s ({fps:.0f} files/s, "
+                f"{result.worker_peak}/{result.cpu_count} CPU workers)"
+            )
+        self._status_lbl.setText(
+            f"Scanned {len(result.files)} files{speed_note}. Adjust filters or timeline, then build preview."
+        )
+        self._log(
+            f"Scanned {len(result.files)} files across {len(result.extension_counts)} extensions"
+            f"{speed_note}."
+        )
         self._go_to_step(1)
 
     def _refresh_timeline_dates(self) -> None:
@@ -1466,7 +1543,7 @@ class MainWindow(QMainWindow):
         self._progress_bar.setValue(0)
         self._status_lbl.setText("Checking existing files via fast fingerprint + SHA-256...")
 
-        worker = _PlanWorker(self._scan_result.files, config)
+        worker = _PlanWorker(self._scan_result.files, config, self._resource_manager)
         worker.progress.connect(self._on_plan_progress)
         worker.finished_plan.connect(self._on_plan_finished)
         worker.failed.connect(self._on_worker_error)
@@ -1669,7 +1746,7 @@ class MainWindow(QMainWindow):
         self._progress_bar.setValue(0)
         self._status_lbl.setText("Organizing files...")
 
-        worker = _ExecuteWorker(self._plan, config)
+        worker = _ExecuteWorker(self._plan, config, self._resource_manager)
         worker.progress.connect(self._on_exec_progress)
         worker.finished_exec.connect(self._on_exec_finished)
         worker.failed.connect(self._on_worker_error)
