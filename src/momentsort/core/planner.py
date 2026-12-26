@@ -562,7 +562,14 @@ def build_sort_plan(
 
         if dup_location is not None:
             inc_sha = hash_cache[f.path]
-            if config.exact_match_policy == ExactMatchPolicy.AUTO_SKIP:
+            effective_exact = config.exact_match_policy
+            if effective_exact == ExactMatchPolicy.MATCH_FOLDER_MODE:
+                effective_exact = (
+                    ExactMatchPolicy.DELETE_SOURCE_DUPLICATE
+                    if item_mode == OperationMode.MOVE
+                    else ExactMatchPolicy.AUTO_SKIP
+                )
+            if effective_exact == ExactMatchPolicy.AUTO_SKIP:
                 plan.append(
                     SortPlanItem(
                         source_file=f,
@@ -574,7 +581,7 @@ def build_sort_plan(
                     )
                 )
                 continue
-            if config.exact_match_policy == ExactMatchPolicy.DELETE_SOURCE_DUPLICATE:
+            if effective_exact == ExactMatchPolicy.DELETE_SOURCE_DUPLICATE:
                 plan.append(
                     SortPlanItem(
                         source_file=f,
@@ -586,7 +593,7 @@ def build_sort_plan(
                     )
                 )
                 continue
-            if config.exact_match_policy == ExactMatchPolicy.SEND_TO_REVIEW:
+            if effective_exact == ExactMatchPolicy.FOLLOW_CONFLICT_POLICY:
                 try:
                     d_st = dup_location.stat()
                     d_sz, d_mt = d_st.st_size, datetime.fromtimestamp(d_st.st_mtime)
@@ -657,7 +664,15 @@ def build_sort_plan(
             dst_hash = ""
             same_hash = False
 
-        if same_hash and config.exact_match_policy == ExactMatchPolicy.AUTO_SKIP:
+        effective_same = config.exact_match_policy
+        if effective_same == ExactMatchPolicy.MATCH_FOLDER_MODE:
+            effective_same = (
+                ExactMatchPolicy.DELETE_SOURCE_DUPLICATE
+                if item_mode == OperationMode.MOVE
+                else ExactMatchPolicy.AUTO_SKIP
+            )
+
+        if same_hash and effective_same == ExactMatchPolicy.AUTO_SKIP:
             plan.append(
                 SortPlanItem(
                     source_file=f,
@@ -670,7 +685,7 @@ def build_sort_plan(
             )
             continue
 
-        if same_hash and config.exact_match_policy == ExactMatchPolicy.DELETE_SOURCE_DUPLICATE:
+        if same_hash and effective_same == ExactMatchPolicy.DELETE_SOURCE_DUPLICATE:
             plan.append(
                 SortPlanItem(
                     source_file=f,
@@ -683,7 +698,7 @@ def build_sort_plan(
             )
             continue
 
-        if same_hash and config.exact_match_policy == ExactMatchPolicy.OVERWRITE:
+        if same_hash and effective_same == ExactMatchPolicy.OVERWRITE:
             effective_policy = ConflictPolicy.OVERWRITE
         else:
             effective_policy = config.conflict_policy

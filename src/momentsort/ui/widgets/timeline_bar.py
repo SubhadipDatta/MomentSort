@@ -60,7 +60,8 @@ class _RangeCalendarWidget(QCalendarWidget):
         bdr = "#2a3430" if is_dark else "#e0e6e2"
         self.setStyleSheet(
             f"QCalendarWidget {{ background-color: {cell_bg}; border: none; }}"
-            f"QCalendarWidget QAbstractItemView {{ background-color: {cell_bg}; "
+            f"QCalendarWidget QWidget {{ background-color: {cell_bg}; color: {'#eef2ef' if is_dark else '#141a17'}; }}"
+            f"QCalendarWidget QTableView, QCalendarWidget QAbstractItemView {{ background-color: {cell_bg}; "
             f"alternate-background-color: {hdr_bg}; selection-background-color: transparent; "
             f"border: 1px solid {bdr}; border-radius: 8px; outline: none; }}"
         )
@@ -145,13 +146,18 @@ class DateRangeCalendarDialog(QDialog):
         cur_from: date,
         cur_to: date,
         all_dates: list[date],
-        is_dark: bool = False,
+        is_dark: Optional[bool] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Select Date Range")
         self.resize(520, 520)
         self.setModal(True)
+
+        if is_dark is None:
+            from PySide6.QtCore import QSettings
+
+            is_dark = QSettings("MomentSort", "MomentSort").value("ui_theme_v2", "dark") == "dark"
 
         self._min_date = min_date
         self._max_date = max_date
@@ -463,7 +469,7 @@ class _TimelineCanvas(QWidget):
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
-        self.setFixedHeight(74)
+        self.setFixedHeight(64)
         self.setMouseTracking(True)
 
         self._min_date: Optional[date] = None
@@ -713,12 +719,8 @@ class TimelineRangeWidget(QFrame):
         picker_row.addStretch()
         picker_row.addWidget(self._include_undated_chk)
         root.addLayout(picker_row)
-
-        bounds_row = QHBoxLayout()
-        bounds_row.addWidget(self._min_lbl)
-        bounds_row.addStretch()
-        bounds_row.addWidget(self._max_lbl)
-        root.addLayout(bounds_row)
+        self._min_lbl.setVisible(False)
+        self._max_lbl.setVisible(False)
 
     def set_dark_mode(self, is_dark: bool) -> None:
         self._is_dark = is_dark

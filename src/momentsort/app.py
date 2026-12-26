@@ -24,7 +24,7 @@ def main() -> int:
     app.setWindowIcon(get_app_icon())
 
     settings = QSettings("MomentSort", "MomentSort")
-    theme = settings.value("ui_theme_v2", "offwhite")
+    theme = settings.value("ui_theme_v2", "dark")
     app.setStyleSheet(build_stylesheet(str(theme)))
 
     window = MainWindow()

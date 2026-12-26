@@ -36,9 +36,9 @@ _SLIDES = [
         "64 KB edge digests plus compact cached SHA-256 history in .momentsort_logs.",
     ),
     (
-        "4. Safe Conflict Compare, Pause/Stop & Graphical Summary",
-        "Different files with matching filenames open side-by-side with video playback. Enjoy storage-aware drive speeds, zero empty "
-        "folders on Pause/Stop, an exit guard while busy, and an interactive graphical summary.",
+        "4. Safe Conflict Compare, Live Mode Sync & Graphical Summary",
+        "Switch Copy or Move per folder right on Step 4 without re-scanning, pick Match Folder Mode so Copy folders auto-skip safely "
+        "while Move folders remove verified duplicates, compare conflicts side-by-side, and review graphical charts.",
     ),
 ]
 

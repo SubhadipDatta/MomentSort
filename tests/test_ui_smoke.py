@@ -40,12 +40,17 @@ def _get_app() -> QApplication:
 
 def test_momentsort_ui_workflow_dynamic_junk_and_tour(tmp_path: Path):
     _get_app()
+    from PySide6.QtCore import QSettings
+
+    QSettings("MomentSort", "MomentSort").remove("ui_theme_v2")
     win = MainWindow()
     assert win.windowTitle() == "MomentSort"
+    assert win._settings.value("ui_theme_v2", "dark") == "dark"
+    assert win._exact_policy == ExactMatchPolicy.MATCH_FOLDER_MODE
 
     # Verify Warm Stone Off-White & Graphite Sage Dark theme switching
-    win._apply_theme("dark")
     win._apply_theme("offwhite")
+    win._apply_theme("dark")
 
     about = AboutDialog(parent=win)
     assert "Subhadip Datta" in about.findChild(type(about.findChildren(object)[0])) if False else True
@@ -286,5 +291,71 @@ def test_momentsort_ui_workflow_dynamic_junk_and_tour(tmp_path: Path):
     finally:
         win._worker = None
         mw_mod.ask_confirm = orig_confirm
+
+    # Verify 6-folder compact list + live Step 4 Copy<->Move switching updates plan & duplicates in memory
+    six_dirs = []
+    for i in range(6):
+        d = tmp_path / f"folder_{i}"
+        d.mkdir(exist_ok=True)
+        six_dirs.append(d)
+    win.clear_input_dirs()
+    for d in six_dirs:
+        win.add_input_dir(d)
+    assert len(win._collect_input_dirs()) == 6
+    assert win._organize_modes_flow.count() == 6
+
+    from momentsort.core.models import ConflictPolicy, SortPlanItem
+
+    dup_sf = ScannedFile(
+        path=six_dirs[0] / "dup.jpg",
+        source_root=six_dirs[0],
+        relative_path=Path("dup.jpg"),
+        extension="jpg",
+        size_bytes=1234,
+        mtime=datetime(2026, 6, 15, 10, 0, 0),
+        best_tier=DateTier.CAMERA_TAKEN,
+        best_date=datetime(2026, 6, 15, 10, 0, 0),
+        best_source="Date Taken (Camera EXIF)",
+    )
+    xfer_sf = ScannedFile(
+        path=six_dirs[0] / "new.jpg",
+        source_root=six_dirs[0],
+        relative_path=Path("new.jpg"),
+        extension="jpg",
+        size_bytes=1234,
+        mtime=datetime(2026, 6, 15, 10, 0, 0),
+        best_tier=DateTier.CAMERA_TAKEN,
+        best_date=datetime(2026, 6, 15, 10, 0, 0),
+        best_source="Date Taken (Camera EXIF)",
+    )
+    win._scan_result = scan_res
+    win._plan = [
+        SortPlanItem(
+            source_file=xfer_sf,
+            target_dir=out_dir,
+            dest_path=out_dir / "new.jpg",
+            resolved_date=datetime(2026, 6, 15, 10, 0, 0),
+            date_source="Date Taken (Camera EXIF)",
+            action="copy",
+        ),
+        SortPlanItem(
+            source_file=dup_sf,
+            target_dir=out_dir,
+            dest_path=out_dir / "dup.jpg",
+            resolved_date=datetime(2026, 6, 15, 10, 0, 0),
+            date_source="Date Taken (Camera EXIF)",
+            action="skip_identical",
+        ),
+    ]
+    win._select_exact_policy(ExactMatchPolicy.MATCH_FOLDER_MODE, rebuild=False)
+    win.set_folder_mode(six_dirs[0], OperationMode.MOVE)
+    assert win._plan[0].action == "move"
+    assert win._plan[1].action == "delete_duplicate"
+    win._select_exact_policy(ExactMatchPolicy.AUTO_SKIP)
+    assert win._plan[1].action == "skip_identical"
+    assert win._worker is None  # Instant in-memory switch with zero background worker
+    win._select_conflict_policy(ConflictPolicy.OVERWRITE)
+    win._select_conflict_policy(ConflictPolicy.DECISION_QUEUE)
+    assert win._worker is None
 
     win.close()

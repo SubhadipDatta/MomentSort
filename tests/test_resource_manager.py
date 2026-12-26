@@ -511,3 +511,60 @@ def test_compact_edge_digest_and_legacy_oversized_index_rescue(tmp_path: Path, m
     )
     assert len(plan_dup) == 1
     assert plan_dup[0].action == "skip_identical"
+
+
+def test_match_folder_mode_mixed_copy_move_duplicates(tmp_path: Path):
+    import os
+
+    from momentsort.core.models import OperationMode
+
+    copy_dir = tmp_path / "copy_src"
+    move_dir = tmp_path / "move_src"
+    out_dir = tmp_path / "out"
+    copy_dir.mkdir()
+    move_dir.mkdir()
+    existing = out_dir / "2026" / "06-June" / "existing.jpg"
+    existing.parent.mkdir(parents=True, exist_ok=True)
+
+    payload = b"MIXED-DUP-BYTES-" + b"X" * 90000
+    existing.write_bytes(payload)
+
+    copy_dup = copy_dir / "IMG_20260615_100001.jpg"
+    move_dup = move_dir / "IMG_20260615_100002.jpg"
+    copy_unique = copy_dir / "IMG_20260615_100003.jpg"
+    move_unique = move_dir / "IMG_20260615_100004.jpg"
+    copy_dup.write_bytes(payload)
+    move_dup.write_bytes(payload)
+    copy_unique.write_bytes(b"COPY-UNIQUE-" + b"1" * 1024)
+    move_unique.write_bytes(b"MOVE-UNIQUE-" + b"2" * 1024)
+
+    mgr = AdaptiveResourceManager(mode=PerformanceMode.AUTO_TURBO)
+    res = scan_input_folder([copy_dir, move_dir], output_dir=out_dir, resource_manager=mgr)
+    cfg = SortConfig(
+        input_dir=copy_dir,
+        input_dirs=[copy_dir, move_dir],
+        input_modes={
+            os.path.normcase(os.path.abspath(str(copy_dir))): OperationMode.COPY,
+            os.path.normcase(os.path.abspath(str(move_dir))): OperationMode.MOVE,
+        },
+        output_dir=out_dir,
+        included_extensions=["jpg"],
+        exact_match_policy=ExactMatchPolicy.MATCH_FOLDER_MODE,
+    )
+    plan = build_sort_plan(res.files, cfg, resource_manager=mgr)
+    by_path = {it.source_file.path: it for it in plan}
+
+    assert by_path[copy_dup].action == "skip_identical"
+    assert by_path[move_dup].action == "delete_duplicate"
+    assert by_path[copy_unique].action == "copy"
+    assert by_path[move_unique].action == "move"
+
+    summary = execute_sort_plan(plan, cfg)
+    assert summary.skipped_identical == 1
+    assert summary.deleted_duplicates == 1
+    assert summary.copied == 1
+    assert summary.moved == 1
+    assert copy_dup.exists()  # Copy folder keeps its original untouched!
+    assert not move_dup.exists()  # Move folder cleans verified duplicate from input!
+    assert copy_unique.exists()
+    assert not move_unique.exists()

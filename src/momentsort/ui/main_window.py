@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QRadioButton,
     QScrollArea,
     QSizeGrip,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
     QToolButton,
@@ -79,7 +80,7 @@ from momentsort.ui.theme import (
 from momentsort.ui.widgets.alert_dialog import ask_confirm, show_error, show_info, show_warning
 from momentsort.ui.widgets.icons import svg_icon
 from momentsort.ui.widgets.media_chart import MediaChartCard
-from momentsort.ui.widgets.pill_flow import ChipGroupWidget
+from momentsort.ui.widgets.pill_flow import ChipGroupWidget, FlowLayout
 from momentsort.ui.widgets.plan_list import PlanCardListView, PlanListModel
 from momentsort.ui.widgets.summary_chart import OrganizeSummaryDashboard
 from momentsort.ui.widgets.timeline_bar import TimelineRangeWidget
@@ -227,7 +228,7 @@ class MainWindow(QMainWindow):
         self._tier_checkboxes: dict[DateTier, QCheckBox] = {}
         self._custom_ignore_keys: set[str] = set()
         self._conflict_policy = ConflictPolicy.DECISION_QUEUE
-        self._exact_policy = ExactMatchPolicy.AUTO_SKIP
+        self._exact_policy = ExactMatchPolicy.MATCH_FOLDER_MODE
         self._last_summary: Optional[ExecutionSummary] = None
         self._exec_controller: Optional[ExecutionController] = None
         self._plan_controller: Optional[ExecutionController] = None
@@ -256,7 +257,7 @@ class MainWindow(QMainWindow):
         self._load_settings()
         self._update_template_preview()
         self._update_perf_badge(refresh_gpu=False)
-        self._sync_theme_visuals()
+        self._apply_theme(str(self._settings.value("ui_theme_v2", "dark")))
         self._go_to_step(0)
         QTimer.singleShot(200, self._warm_hardware_telemetry)
 
@@ -285,7 +286,7 @@ class MainWindow(QMainWindow):
         theme_menu = menu.addMenu("Theme")
         theme_group = QActionGroup(self)
         theme_group.setExclusive(True)
-        cur_theme = self._settings.value("ui_theme_v2", "offwhite")
+        cur_theme = self._settings.value("ui_theme_v2", "dark")
         self._act_light = QAction("Warm Stone Off-White", self, checkable=True)
         self._act_light.setChecked(cur_theme != "dark")
         self._act_light.triggered.connect(lambda: self._apply_theme("offwhite"))
@@ -636,6 +637,7 @@ class MainWindow(QMainWindow):
 
         self._template_preview_lbl = QLabel()
         self._template_preview_lbl.setObjectName("badgeInfo")
+        self._template_preview_lbl.setWordWrap(True)
         lc.addWidget(self._template_preview_lbl)
         lay.addWidget(self._layout_card)
         lay.addStretch()
@@ -690,11 +692,13 @@ class MainWindow(QMainWindow):
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.viewport().setAutoFillBackground(False)
+        self._page2_scroll = scroll
         content = QWidget()
         content.setAutoFillBackground(False)
+        self._page2_content = content
         lay = QVBoxLayout(content)
         lay.setContentsMargins(0, 0, 8, 0)
-        lay.setSpacing(10)
+        lay.setSpacing(8)
 
         self._chart_card = MediaChartCard()
         lay.addWidget(self._chart_card)
@@ -708,9 +712,10 @@ class MainWindow(QMainWindow):
         # File formats card
         self._ext_card = QFrame()
         self._ext_card.setObjectName("card")
+        self._ext_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         ec = QVBoxLayout(self._ext_card)
-        ec.setContentsMargins(14, 10, 14, 10)
-        ec.setSpacing(6)
+        ec.setContentsMargins(14, 9, 14, 9)
+        ec.setSpacing(5)
         ext_hdr = QHBoxLayout()
         ext_title = QLabel("File Formats (Click to Toggle)")
         ext_title.setObjectName("sectionTitle")
@@ -738,9 +743,10 @@ class MainWindow(QMainWindow):
         # Dynamic Junk / Ignore card (ONLY shows detected junk + custom additions)
         self._ign_card = QFrame()
         self._ign_card.setObjectName("card")
+        self._ign_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         ic = QVBoxLayout(self._ign_card)
-        ic.setContentsMargins(14, 10, 14, 10)
-        ic.setSpacing(6)
+        ic.setContentsMargins(14, 9, 14, 9)
+        ic.setSpacing(5)
         ign_hdr = QHBoxLayout()
         ign_title = QLabel("Detected Junk and Screenshots (Red = Excluded)")
         ign_title.setObjectName("sectionTitle")
@@ -768,9 +774,10 @@ class MainWindow(QMainWindow):
         # Waterfall Date Sources card (shows ONLY non-zero mutually exclusive date tiers!)
         self._tier_card = QFrame()
         self._tier_card.setObjectName("card")
+        self._tier_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         tc = QVBoxLayout(self._tier_card)
-        tc.setContentsMargins(14, 10, 14, 10)
-        tc.setSpacing(6)
+        tc.setContentsMargins(14, 9, 14, 9)
+        tc.setSpacing(5)
         tier_hdr = QHBoxLayout()
         tier_title = QLabel("Capture Date Breakdown (Uncheck a fallback tier to exclude those files)")
         tier_title.setObjectName("sectionTitle")
@@ -918,34 +925,68 @@ class MainWindow(QMainWindow):
     def _build_page4_execute(self) -> QWidget:
         wrapper = QWidget()
         outer = QVBoxLayout(wrapper)
-        outer.setContentsMargins(20, 14, 20, 14)
-        outer.setSpacing(10)
+        outer.setContentsMargins(18, 10, 18, 10)
+        outer.setSpacing(8)
 
         scroll = QScrollArea()
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.viewport().setAutoFillBackground(False)
+        self._page4_scroll = scroll
         content = QWidget()
         content.setAutoFillBackground(False)
+        self._page4_content = content
         lay = QVBoxLayout(content)
         lay.setContentsMargins(0, 0, 8, 0)
-        lay.setSpacing(10)
+        lay.setSpacing(8)
 
         # Graphical Summary Dashboard
         self._summary_dashboard = OrganizeSummaryDashboard()
         lay.addWidget(self._summary_dashboard)
 
+        # Live Per-Folder Copy/Move Sync Bar (switches Copy <-> Move in memory without re-scanning)
+        self._organize_modes_card = QFrame()
+        self._organize_modes_card.setObjectName("card")
+        self._organize_modes_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        omc = QVBoxLayout(self._organize_modes_card)
+        omc.setContentsMargins(12, 8, 12, 8)
+        omc.setSpacing(5)
+        om_hdr = QHBoxLayout()
+        om_hdr.setSpacing(8)
+        om_title = QLabel("Per-Folder Transfer Mode (Live Sync — Instant Switch)")
+        om_title.setObjectName("sectionTitle")
+        self._org_copy_all_btn = QPushButton("Copy All (Safe)")
+        self._org_copy_all_btn.setFixedHeight(25)
+        self._org_copy_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._org_copy_all_btn.clicked.connect(lambda: self._on_global_mode_changed(OperationMode.COPY))
+        self._org_move_all_btn = QPushButton("Move All")
+        self._org_move_all_btn.setFixedHeight(25)
+        self._org_move_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._org_move_all_btn.clicked.connect(lambda: self._on_global_mode_changed(OperationMode.MOVE))
+        om_hdr.addWidget(om_title)
+        om_hdr.addStretch()
+        om_hdr.addWidget(self._org_copy_all_btn)
+        om_hdr.addWidget(self._org_move_all_btn)
+        omc.addLayout(om_hdr)
+
+        self._organize_modes_holder = QWidget()
+        self._organize_modes_holder.setAutoFillBackground(False)
+        self._organize_modes_flow = FlowLayout(self._organize_modes_holder, spacing=6)
+        omc.addWidget(self._organize_modes_holder)
+        self._organize_modes_card.setVisible(False)
+        lay.addWidget(self._organize_modes_card)
+
         # Two tall Option Button Stacks (NO dropdowns!)
         stacks_row = QHBoxLayout()
-        stacks_row.setSpacing(12)
+        stacks_row.setSpacing(10)
 
         # Left Stack: Same-Name Different-File Policy
         conflict_card = QFrame()
         conflict_card.setObjectName("card")
         cc = QVBoxLayout(conflict_card)
-        cc.setContentsMargins(14, 12, 14, 12)
-        cc.setSpacing(6)
+        cc.setContentsMargins(12, 9, 12, 9)
+        cc.setSpacing(5)
         ct = QLabel("When Same Filename Exists (Different Content)")
         ct.setObjectName("sectionTitle")
         cc.addWidget(ct)
@@ -957,7 +998,7 @@ class MainWindow(QMainWindow):
             (
                 ConflictPolicy.DECISION_QUEUE,
                 "Compare Side-by-Side",
-                "Opens visual compare window when you click Start Sorting (or Compare Conflicts)",
+                "Compare photos and videos side-by-side",
             ),
             (ConflictPolicy.OVERWRITE, "Overwrite Existing", "Replace destination file with incoming file"),
             (ConflictPolicy.SKIP, "Skip Incoming", "Keep existing destination file untouched"),
@@ -972,14 +1013,15 @@ class MainWindow(QMainWindow):
             self._conflict_stack_group.addButton(btn)
             self._conflict_btns[pol] = btn
             cc.addWidget(btn)
+        cc.addStretch()
         stacks_row.addWidget(conflict_card, stretch=1)
 
         # Right Stack: 100% Identical SHA-256 Policy
         exact_card = QFrame()
         exact_card.setObjectName("card")
         ec = QVBoxLayout(exact_card)
-        ec.setContentsMargins(14, 12, 14, 12)
-        ec.setSpacing(6)
+        ec.setContentsMargins(12, 9, 12, 9)
+        ec.setSpacing(5)
         et = QLabel("When SHA-256 Matches 100% Identically")
         et.setObjectName("sectionTitle")
         ec.addWidget(et)
@@ -988,11 +1030,16 @@ class MainWindow(QMainWindow):
         self._exact_stack_group.setExclusive(True)
         self._exact_btns: dict[ExactMatchPolicy, QPushButton] = {}
         for pol, title, desc in (
-            (ExactMatchPolicy.AUTO_SKIP, "Auto-Skip Identical (Safe)", "Skip byte-identical files automatically"),
+            (
+                ExactMatchPolicy.MATCH_FOLDER_MODE,
+                "Match Folder Mode (Recommended)",
+                "Copy auto-skips • Move removes verified dupes",
+            ),
+            (ExactMatchPolicy.AUTO_SKIP, "Auto-Skip Identical (Safe)", "Skip byte-identical files across all folders"),
             (
                 ExactMatchPolicy.DELETE_SOURCE_DUPLICATE,
                 "Skip and Delete Duplicate from Input",
-                "Deletes verified SHA-256 duplicate from Input (keeps Output copy)",
+                "Removes verified dupe, keeps Output copy",
             ),
             (ExactMatchPolicy.FOLLOW_CONFLICT_POLICY, "Send to Next Stage / Review", "Let me review or apply rule on left"),
             (ExactMatchPolicy.OVERWRITE, "Overwrite Even If Identical", "Replace destination file anyway"),
@@ -1006,11 +1053,6 @@ class MainWindow(QMainWindow):
             self._exact_stack_group.addButton(btn)
             self._exact_btns[pol] = btn
             ec.addWidget(btn)
-
-        self._preserve_ts_chk = QCheckBox("Preserve original file creation/modified timestamps")
-        self._preserve_ts_chk.setChecked(True)
-        ec.addSpacing(4)
-        ec.addWidget(self._preserve_ts_chk)
         ec.addStretch()
         stacks_row.addWidget(exact_card, stretch=1)
 
@@ -1018,13 +1060,16 @@ class MainWindow(QMainWindow):
         self._organize_stacks_row_widget.setLayout(stacks_row)
         lay.addWidget(self._organize_stacks_row_widget)
 
-        # Collapsible raw activity log drawer
+        # Bottom compact row: Timestamp preservation + Collapsible raw activity log drawer
         log_hdr = QHBoxLayout()
+        self._preserve_ts_chk = QCheckBox("Preserve original file creation/modified timestamps")
+        self._preserve_ts_chk.setChecked(True)
+        log_hdr.addWidget(self._preserve_ts_chk)
         self._toggle_log_btn = QPushButton("Show Detailed Log")
         self._toggle_log_btn.setStyleSheet("padding: 5px 12px; font-size: 12px;")
         self._toggle_log_btn.clicked.connect(self._toggle_log_drawer)
-        log_hdr.addWidget(self._toggle_log_btn)
         log_hdr.addStretch()
+        log_hdr.addWidget(self._toggle_log_btn)
         lay.addLayout(log_hdr)
 
         self._log_edit = QPlainTextEdit()
@@ -1085,6 +1130,15 @@ class MainWindow(QMainWindow):
 
         self._current_step = step
         self._pages.setCurrentIndex(step)
+        if step == 1:
+            for w in (self._ext_chips, self._ignore_chips):
+                if hasattr(w, "_flow"):
+                    w._flow.invalidate()
+            if hasattr(self, "_page2_content"):
+                self._page2_content.updateGeometry()
+                self._page2_content.adjustSize()
+        elif step == 3:
+            self._refresh_organize_folder_modes()
 
         hints = [
             "Folders & Layout",
@@ -1101,7 +1155,7 @@ class MainWindow(QMainWindow):
         self._sync_rail_icons()
 
     def _toggle_theme(self) -> None:
-        cur = self._settings.value("ui_theme_v2", "offwhite")
+        cur = self._settings.value("ui_theme_v2", "dark")
         nxt = "dark" if cur != "dark" else "offwhite"
         self._apply_theme(nxt)
         self._act_dark.setChecked(nxt == "dark")
@@ -1115,7 +1169,7 @@ class MainWindow(QMainWindow):
         self._sync_theme_visuals()
 
     def _sync_theme_visuals(self) -> None:
-        is_dark = self._settings.value("ui_theme_v2", "offwhite") == "dark"
+        is_dark = self._settings.value("ui_theme_v2", "dark") == "dark"
         self._titlebar.update_theme_icons(is_dark)
         self._plan_list_view.set_dark_mode(is_dark)
         self._timeline_card.set_dark_mode(is_dark)
@@ -1123,10 +1177,11 @@ class MainWindow(QMainWindow):
         self._summary_dashboard.set_dark_mode(is_dark)
         self._sync_global_action_cards()
         self._refresh_extra_inputs_ui()
+        self._refresh_organize_folder_modes()
         self._sync_rail_icons()
 
     def _sync_rail_icons(self) -> None:
-        is_dark = self._settings.value("ui_theme_v2", "offwhite") == "dark"
+        is_dark = self._settings.value("ui_theme_v2", "dark") == "dark"
         muted = "#92a099" if is_dark else "#626e68"
         active = "#a7e3ce" if is_dark else "#145942"
         for idx, btn in enumerate(self._nav_buttons):
@@ -1214,8 +1269,8 @@ class MainWindow(QMainWindow):
                         lambda: self._go_to_step(2),
                     ),
                     TourStep(
-                        "Graphical Summary & Stacked Rules",
-                        "Review exact input, excluded, copy/move, and identical charts, pick stacked rules, and run!",
+                        "Graphical Summary, Modes & Rules",
+                        "Review input, excluded, copy/move, and identical charts, tweak Copy/Move per folder right here without re-scanning, pick stacked rules, and run!",
                         lambda: self._summary_dashboard,
                         lambda: self._go_to_step(3),
                     ),
@@ -1500,9 +1555,9 @@ class MainWindow(QMainWindow):
         self._dry_run_chk.setChecked(False)
         self._preserve_ts_chk.setChecked(True)
         self._select_conflict_policy(ConflictPolicy.DECISION_QUEUE, rebuild=False)
-        self._select_exact_policy(ExactMatchPolicy.AUTO_SKIP, rebuild=False)
-        self._apply_theme("offwhite")
-        self._act_light.setChecked(True)
+        self._select_exact_policy(ExactMatchPolicy.MATCH_FOLDER_MODE, rebuild=False)
+        self._apply_theme("dark")
+        self._act_dark.setChecked(True)
         self._log("Settings reset to defaults.")
 
     def _set_template_value(self, tpl: str) -> None:
@@ -1699,12 +1754,13 @@ class MainWindow(QMainWindow):
         self._input_modes[key] = mode
         self._sync_global_action_cards()
         self._refresh_extra_inputs_ui()
+        self._refresh_organize_folder_modes()
         self._sync_existing_plan_modes()
 
     def _sync_global_action_cards(self) -> None:
         """Keep Copy All / Move All header pills & mixed-mode banner aligned with per-folder modes."""
         dirs = self._collect_input_dirs()
-        is_dark = self._settings.value("ui_theme_v2", "offwhite") == "dark"
+        is_dark = self._settings.value("ui_theme_v2", "dark") == "dark"
         inactive_pill = (
             f"QPushButton {{ background: transparent; color: {'#a3b2ab' if is_dark else '#516059'}; "
             f"border: 1px solid {'#36463f' if is_dark else '#c9d4ce'}; border-radius: 7px; "
@@ -1747,6 +1803,9 @@ class MainWindow(QMainWindow):
 
         self._copy_radio.setStyleSheet(copy_active_pill if self._copy_radio.isChecked() else inactive_pill)
         self._move_radio.setStyleSheet(move_active_pill if self._move_radio.isChecked() else inactive_pill)
+        if hasattr(self, "_org_copy_all_btn") and hasattr(self, "_org_move_all_btn"):
+            self._org_copy_all_btn.setStyleSheet(copy_active_pill if self._copy_radio.isChecked() else inactive_pill)
+            self._org_move_all_btn.setStyleSheet(move_active_pill if self._move_radio.isChecked() else inactive_pill)
 
     def _on_global_mode_changed(self, mode: OperationMode) -> None:
         # Apply Copy All / Move All cleanly to every selected folder & live preview items
@@ -1760,10 +1819,11 @@ class MainWindow(QMainWindow):
             self._input_modes[self._norm_dir_key(d)] = mode
         self._sync_global_action_cards()
         self._refresh_extra_inputs_ui()
+        self._refresh_organize_folder_modes()
         self._sync_existing_plan_modes()
 
     def _sync_existing_plan_modes(self) -> None:
-        """Immediately reflect per-folder Copy vs Move edits inside existing Preview cards & Summary."""
+        """Immediately reflect per-folder Copy vs Move edits inside Preview cards & Organize Summary."""
         if not self._plan:
             return
         default_mode = self._default_op_mode()
@@ -1774,6 +1834,16 @@ class MainWindow(QMainWindow):
             m = self._input_modes.get(self._norm_dir_key(root), default_mode)
             if item.action in ("copy", "move"):
                 item.action = "move" if m == OperationMode.MOVE else "copy"
+            elif (
+                self._exact_policy == ExactMatchPolicy.MATCH_FOLDER_MODE
+                and item.action in ("skip_identical", "delete_duplicate")
+            ):
+                if m == OperationMode.MOVE:
+                    item.action = "delete_duplicate"
+                    item.reason = "Move mode: duplicate already exists in output — removing from input"
+                else:
+                    item.action = "skip_identical"
+                    item.reason = "Copy mode: identical copy already exists (safe auto-skip)"
         self._refresh_plan_summary_and_cards()
 
     def _on_inputs_edited(self) -> None:
@@ -1906,7 +1976,7 @@ class MainWindow(QMainWindow):
             self._extra_inputs_wrap.updateGeometry()
             return
 
-        is_dark = self._settings.value("ui_theme_v2", "offwhite") == "dark"
+        is_dark = self._settings.value("ui_theme_v2", "dark") == "dark"
         box_bg = "#141a18" if is_dark else "#f8faf9"
         box_bdr = "#2b3732" if is_dark else "#d6dfd9"
         row_bg = "#1b2421" if is_dark else "#ffffff"
@@ -1972,18 +2042,30 @@ class MainWindow(QMainWindow):
         tb_lay.addWidget(clear_all_btn)
         self._extra_inputs_layout.addWidget(top_bar)
 
+        rows_scroll = QScrollArea()
+        rows_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        rows_scroll.setWidgetResizable(True)
+        rows_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        rows_scroll.viewport().setAutoFillBackground(False)
+        rows_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        rows_holder = QWidget()
+        rows_holder.setAutoFillBackground(False)
+        rows_lay = QVBoxLayout(rows_holder)
+        rows_lay.setContentsMargins(0, 0, 4 if len(dirs) > 4 else 0, 0)
+        rows_lay.setSpacing(5)
+
         for idx, p in enumerate(dirs, start=1):
             row_card = QFrame()
-            row_card.setMinimumHeight(56)
+            row_card.setMinimumHeight(44)
             row_card.setStyleSheet(
                 f"QFrame {{ background-color: {row_bg}; border: 1px solid {row_bdr}; border-radius: 9px; }}"
             )
             rl = QHBoxLayout(row_card)
-            rl.setContentsMargins(12, 8, 10, 8)
+            rl.setContentsMargins(10, 5, 8, 5)
             rl.setSpacing(10)
 
             idx_badge = QLabel(f"{idx:02d}")
-            idx_badge.setFixedSize(28, 28)
+            idx_badge.setFixedSize(26, 26)
             idx_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
             idx_badge.setStyleSheet(
                 f"background-color: {num_bg}; color: {num_fg}; border: none; "
@@ -2022,21 +2104,21 @@ class MainWindow(QMainWindow):
 
             cur_m = self.get_folder_mode(p)
             copy_pill = QPushButton("Copy")
-            copy_pill.setFixedHeight(28)
+            copy_pill.setFixedHeight(26)
             copy_pill.setCursor(Qt.CursorShape.PointingHandCursor)
             copy_pill.setToolTip("Keep originals safe inside this folder")
             copy_pill.setStyleSheet(copy_active_pill if cur_m == OperationMode.COPY else inactive_pill)
             copy_pill.clicked.connect(lambda _c=False, target=p: self.set_folder_mode(target, OperationMode.COPY))
 
             move_pill = QPushButton("Move")
-            move_pill.setFixedHeight(28)
+            move_pill.setFixedHeight(26)
             move_pill.setCursor(Qt.CursorShape.PointingHandCursor)
             move_pill.setToolTip("Move originals out of this folder into Output")
             move_pill.setStyleSheet(move_active_pill if cur_m == OperationMode.MOVE else inactive_pill)
             move_pill.clicked.connect(lambda _c=False, target=p: self.set_folder_mode(target, OperationMode.MOVE))
 
             rm_btn = QPushButton("✕")
-            rm_btn.setFixedSize(28, 28)
+            rm_btn.setFixedSize(26, 26)
             rm_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             rm_btn.setToolTip("Remove this folder from list")
             rm_btn.setStyleSheet(rm_pill)
@@ -2047,11 +2129,92 @@ class MainWindow(QMainWindow):
             rl.addWidget(copy_pill)
             rl.addWidget(move_pill)
             rl.addWidget(rm_btn)
-            self._extra_inputs_layout.addWidget(row_card)
+            rows_lay.addWidget(row_card)
+
+        rows_scroll.setWidget(rows_holder)
+        rows_scroll.setFixedHeight(min(168, len(dirs) * 50))
+        self._extra_inputs_layout.addWidget(rows_scroll)
 
         self._extra_inputs_wrap.setVisible(True)
         self._extra_inputs_layout.activate()
         self._extra_inputs_wrap.updateGeometry()
+        self._refresh_organize_folder_modes()
+
+    def _refresh_organize_folder_modes(self) -> None:
+        """Render compact live per-folder Copy/Move switcher chips on Step 4 Organize."""
+        if not hasattr(self, "_organize_modes_flow"):
+            return
+        while self._organize_modes_flow.count():
+            child = self._organize_modes_flow.takeAt(0)
+            w = child.widget()
+            if w:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+
+        dirs = self._collect_input_dirs()
+        if not dirs:
+            self._organize_modes_card.setVisible(False)
+            return
+
+        is_dark = self._settings.value("ui_theme_v2", "dark") == "dark"
+        chip_bg = "#1b2421" if is_dark else "#f8faf9"
+        chip_bdr = "#2d3b35" if is_dark else "#d6dfd9"
+        txt_fg = "#edf2ef" if is_dark else "#141a17"
+        inactive_pill = (
+            f"QPushButton {{ background: transparent; color: {'#a3b2ab' if is_dark else '#516059'}; "
+            f"border: 1px solid {'#36463f' if is_dark else '#c9d4ce'}; border-radius: 6px; "
+            f"padding: 2px 9px; font-size: 10px; font-weight: 600; }}"
+            f"QPushButton:hover {{ border-color: #34a882; color: {'#ffffff' if is_dark else '#141a17'}; }}"
+        )
+        copy_active_pill = (
+            "QPushButton { background-color: #1f7a5c; color: #ffffff; border: 1px solid #34a882; "
+            "border-radius: 6px; padding: 2px 9px; font-size: 10px; font-weight: 700; }"
+        )
+        move_active_pill = (
+            "QPushButton { background-color: #b45309; color: #ffffff; border: 1px solid #f59e0b; "
+            "border-radius: 6px; padding: 2px 9px; font-size: 10px; font-weight: 700; }"
+        )
+
+        self._sync_global_action_cards()
+        for idx, p in enumerate(dirs, start=1):
+            pill_box = QFrame()
+            pill_box.setStyleSheet(
+                f"QFrame {{ background-color: {chip_bg}; border: 1px solid {chip_bdr}; border-radius: 8px; }}"
+            )
+            pl = QHBoxLayout(pill_box)
+            pl.setContentsMargins(8, 4, 6, 4)
+            pl.setSpacing(6)
+
+            folder_name, drive_badge, _ = self._format_folder_parts(p)
+            lbl = QLabel(f"{idx:02d}  {folder_name} ({drive_badge})")
+            lbl.setToolTip(str(p))
+            lbl.setStyleSheet(
+                f"color: {txt_fg}; border: none; background: transparent; font-size: 11px; font-weight: 700;"
+            )
+
+            cur_m = self.get_folder_mode(p)
+            cp = QPushButton("Copy")
+            cp.setFixedHeight(22)
+            cp.setCursor(Qt.CursorShape.PointingHandCursor)
+            cp.setStyleSheet(copy_active_pill if cur_m == OperationMode.COPY else inactive_pill)
+            cp.clicked.connect(lambda _c=False, target=p: self.set_folder_mode(target, OperationMode.COPY))
+
+            mv = QPushButton("Move")
+            mv.setFixedHeight(22)
+            mv.setCursor(Qt.CursorShape.PointingHandCursor)
+            mv.setStyleSheet(move_active_pill if cur_m == OperationMode.MOVE else inactive_pill)
+            mv.clicked.connect(lambda _c=False, target=p: self.set_folder_mode(target, OperationMode.MOVE))
+
+            pl.addWidget(lbl)
+            pl.addWidget(cp)
+            pl.addWidget(mv)
+            self._organize_modes_flow.addWidget(pill_box)
+
+        self._organize_modes_card.setVisible(True)
+        self._organize_modes_flow.invalidate()
+        self._organize_modes_holder.updateGeometry()
+        self._organize_modes_card.updateGeometry()
 
     def _browse_output(self) -> None:
         chosen = QFileDialog.getExistingDirectory(self, "Select Output Folder", self._output_edit.text())
@@ -2154,8 +2317,9 @@ class MainWindow(QMainWindow):
         total = len(active_files)
         for s in summaries:
             row = QFrame()
+            row.setObjectName("tierRow")
             row.setStyleSheet(
-                "border: 1px solid rgba(128,140,134,0.22); border-radius: 8px; padding: 6px 10px;"
+                "QFrame#tierRow { border: 1px solid rgba(128,140,134,0.22); border-radius: 8px; padding: 4px 8px; }"
             )
             rl = QHBoxLayout(row)
             rl.setContentsMargins(6, 4, 6, 4)
@@ -2193,15 +2357,70 @@ class MainWindow(QMainWindow):
         self._conflict_policy = pol
         for k, btn in self._conflict_btns.items():
             btn.setChecked(k == pol)
-        if rebuild and self._scan_result and self._plan:
+        if not (rebuild and self._scan_result and self._plan):
+            return
+        # Update conflict actions instantaneously in memory unless auto-rename paths (_1, _2) change
+        has_renamed = any(it.action == "rename" for it in self._plan)
+        if pol == ConflictPolicy.RENAME or has_renamed:
             self._start_plan(advance_to_preview=False)
+            return
+        updated = False
+        for it in self._plan:
+            if it.conflict is not None or it.action in ("conflict_pending", "overwrite", "skip_conflict"):
+                if it.conflict is not None and it.conflict.same_sha256 and self._exact_policy != ExactMatchPolicy.FOLLOW_CONFLICT_POLICY:
+                    continue
+                if pol == ConflictPolicy.DECISION_QUEUE:
+                    it.action = "conflict_pending"
+                    it.reason = "Same filename exists with different content"
+                elif pol == ConflictPolicy.OVERWRITE:
+                    it.action = "overwrite"
+                    it.reason = "Conflict policy: Overwrite existing file"
+                elif pol == ConflictPolicy.SKIP:
+                    it.action = "skip_conflict"
+                    it.reason = "Conflict policy: Skip incoming file"
+                updated = True
+        if updated:
+            self._refresh_plan_summary_and_cards()
 
     def _select_exact_policy(self, pol: ExactMatchPolicy, rebuild: bool = True) -> None:
         self._exact_policy = pol
         for k, btn in self._exact_btns.items():
             btn.setChecked(k == pol)
-        if rebuild and self._scan_result and self._plan:
-            self._start_plan(advance_to_preview=False)
+        if not (rebuild and self._scan_result and self._plan):
+            return
+        if pol in (
+            ExactMatchPolicy.MATCH_FOLDER_MODE,
+            ExactMatchPolicy.AUTO_SKIP,
+            ExactMatchPolicy.DELETE_SOURCE_DUPLICATE,
+        ):
+            default_mode = self._default_op_mode()
+            can_sync_live = not any(
+                it.conflict is not None and it.conflict.same_sha256 and it.action not in ("skip_identical", "delete_duplicate")
+                for it in self._plan
+            )
+            if can_sync_live:
+                for it in self._plan:
+                    if it.action in ("skip_identical", "delete_duplicate"):
+                        if pol == ExactMatchPolicy.AUTO_SKIP:
+                            it.action = "skip_identical"
+                            it.reason = "Auto-skip 100% identical file"
+                        elif pol == ExactMatchPolicy.DELETE_SOURCE_DUPLICATE:
+                            it.action = "delete_duplicate"
+                            it.reason = "Exact duplicate in output — deleting duplicate from Input"
+                        else:
+                            root = it.source_file.source_root or (
+                                self._collect_input_dirs()[0] if self._collect_input_dirs() else it.source_file.path.parent
+                            )
+                            m = self._input_modes.get(self._norm_dir_key(root), default_mode)
+                            if m == OperationMode.MOVE:
+                                it.action = "delete_duplicate"
+                                it.reason = "Move mode: duplicate already exists in output — removing from input"
+                            else:
+                                it.action = "skip_identical"
+                                it.reason = "Copy mode: identical copy already exists (safe auto-skip)"
+                self._refresh_plan_summary_and_cards()
+                return
+        self._start_plan(advance_to_preview=False)
 
     def _build_config(self) -> Optional[SortConfig]:
         in_dirs = self._collect_input_dirs()
@@ -2821,7 +3040,7 @@ class MainWindow(QMainWindow):
             ):
                 return
 
-        if config.exact_match_policy == ExactMatchPolicy.DELETE_SOURCE_DUPLICATE and not config.dry_run:
+        if not config.dry_run:
             dup_cnt = sum(1 for it in self._plan if it.included and it.action == "delete_duplicate")
             if dup_cnt > 0:
                 if not ask_confirm(

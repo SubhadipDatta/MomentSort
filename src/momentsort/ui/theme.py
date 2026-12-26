@@ -330,11 +330,11 @@ QPushButton#optionCard {
     background-color: #f8faf9;
     color: #1d2622;
     border: 1.5px solid #dce3df;
-    border-radius: 10px;
-    padding: 12px 14px;
+    border-radius: 9px;
+    padding: 6px 10px;
     text-align: left;
     font-weight: 600;
-    min-height: 46px;
+    min-height: 30px;
 }
 
 QPushButton#optionCard:hover {
@@ -727,11 +727,11 @@ QPushButton#optionCard {
     background-color: #161c1a;
     color: #d6dfda;
     border: 1.5px solid #2a3430;
-    border-radius: 10px;
-    padding: 12px 14px;
+    border-radius: 9px;
+    padding: 6px 10px;
     text-align: left;
     font-weight: 600;
-    min-height: 46px;
+    min-height: 30px;
 }
 
 QPushButton#optionCard:hover {

@@ -15,8 +15,8 @@ class _InteractiveDonutCanvas(QWidget):
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
-        self.setMinimumSize(136, 136)
-        self.setMaximumHeight(144)
+        self.setMinimumSize(116, 116)
+        self.setMaximumHeight(120)
         self.setMouseTracking(True)
         self._slices: list[tuple[str, int, QColor]] = []
         self._center_title = "0"
@@ -80,9 +80,9 @@ class _InteractiveDonutCanvas(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        side = min(self.width(), self.height()) - 28
+        side = min(self.width(), self.height()) - 20
         rect = QRectF((self.width() - side) / 2.0, (self.height() - side) / 2.0, side, side)
-        ring_w = max(16.0, side * 0.16)
+        ring_w = max(14.0, side * 0.16)
 
         total = sum(v for _n, v, _c in self._slices)
         if total <= 0:
@@ -127,8 +127,8 @@ class _MetricRowBar(QWidget):
         self._is_dark = False
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 2, 0, 2)
-        lay.setSpacing(4)
+        lay.setContentsMargins(0, 1, 0, 1)
+        lay.setSpacing(2)
 
         top = QHBoxLayout()
         self._lbl = QLabel(label)
@@ -178,8 +178,8 @@ class OrganizeSummaryDashboard(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 12, 16, 12)
-        root.setSpacing(8)
+        root.setContentsMargins(14, 9, 14, 9)
+        root.setSpacing(6)
 
         hdr = QHBoxLayout()
         title = QLabel("Graphical Summary")
@@ -211,13 +211,13 @@ class OrganizeSummaryDashboard(QFrame):
 
         # Donut + Breakdown Bars
         viz_row = QHBoxLayout()
-        viz_row.setSpacing(20)
+        viz_row.setSpacing(14)
 
         self._donut = _InteractiveDonutCanvas()
         viz_row.addWidget(self._donut)
 
         bars_col = QVBoxLayout()
-        bars_col.setSpacing(8)
+        bars_col.setSpacing(4)
         self._bar_transfer = _MetricRowBar("Will Copy / Move", "#2e8b6e")
         self._bar_identical = _MetricRowBar("Identical (SHA-256 Match)", "#0f766e")
         self._bar_conflicts = _MetricRowBar("Conflicts to Resolve", "#d97706")
@@ -251,11 +251,11 @@ class OrganizeSummaryDashboard(QFrame):
             "QFrame#kpiTile QLabel { border: none; padding: 0px; background: transparent; }"
         )
         lay = QVBoxLayout(box)
-        lay.setContentsMargins(8, 4, 8, 4)
+        lay.setContentsMargins(8, 3, 8, 3)
         lay.setSpacing(1)
         val = QLabel(initial)
         col = f" color: {color_hex};" if color_hex else ""
-        val.setStyleSheet(f"font-size: 18px; font-weight: 700;{col}")
+        val.setStyleSheet(f"font-size: 16px; font-weight: 700;{col}")
         lbl = QLabel(title)
         lbl.setObjectName("subheading")
         lay.addWidget(val)

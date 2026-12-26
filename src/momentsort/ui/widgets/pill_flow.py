@@ -72,6 +72,8 @@ class FlowLayout(QLayout):
     def _do_layout(self, rect: QRect, test_only: bool) -> int:
         m = self.contentsMargins()
         eff = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        # Prevent phantom narrow-width vertical stacking when off-screen before page switch
+        max_right = eff.right() if rect.width() >= 220 else (eff.x() + 860)
         x = eff.x()
         y = eff.y()
         line_height = 0
@@ -89,9 +91,9 @@ class FlowLayout(QLayout):
                 w = max(hint.width(), item.minimumSize().width(), text_w)
             else:
                 w = max(hint.width(), item.minimumSize().width())
-            h = max(hint.height(), item.minimumSize().height(), 30)
+            h = max(hint.height(), item.minimumSize().height(), 28)
             next_x = x + w + self._spacing
-            if next_x - self._spacing > eff.right() and line_height > 0:
+            if next_x - self._spacing > max_right and line_height > 0:
                 x = eff.x()
                 y = y + line_height + self._spacing
                 next_x = x + w + self._spacing

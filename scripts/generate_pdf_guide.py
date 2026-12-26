@@ -147,12 +147,13 @@ def generate_pdf_guide(repo_root: Path) -> Path:
         Pause or cancel preview building anytime, inspect photos or play videos directly inside the app, and review exact duplicates or conflicts cleanly.
       </p>
 
-      <h3>4. Organize Rules, Pause/Stop, Exit Guard &amp; Graphical Summary</h3>
+      <h3>4. Organize Rules, Live Mode Switch, Exit Guard &amp; Graphical Summary</h3>
       <div class="callout">
-        Choose stacked cards for different-content same-name conflicts (Compare Side-by-Side, Overwrite, Skip, Keep Both)
-        and identical SHA-256 duplicates (Auto-Skip, Skip &amp; Delete Input Duplicate, Send to Review, Overwrite).
-        MomentSort creates folders just-in-time (zero empty folders), provides consistent Pause/Stop controls during Scan, Preview,
-        and Sort, prompts before closing while an operation is active, and finishes with an interactive graphical summary.
+        Need to flip a folder between <b>Copy</b> and <b>Move</b> right before starting? Use the <b>Per-Folder Transfer Mode</b> bar on Step 4 —
+        pending transfers and duplicate rules update instantaneously in memory with zero re-scan or re-hashing.
+        With <b>Match Folder Mode (Recommended)</b> selected under <b>When SHA-256 Matches 100% Identically</b>, Copy folders safely auto-skip
+        existing copies while Move folders delete verified duplicates from input. Different-content conflicts open side-by-side with video playback,
+        folders are created just-in-time (zero empty folders), and MomentSort launches in Graphite Sage Dark (switchable anytime to Warm Stone Off-White).
       </div>
     </body>
     </html>

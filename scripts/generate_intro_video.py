@@ -90,16 +90,16 @@ CHAPTERS = [
         "id": "ch4_preview_twins",
         "narration": (
             "Next, browse your memories as rich preview cards and play video clips right inside the app. "
-            "MomentSort uses fast sixty-four kilobyte edge checks and a compact history cache to verify exact SHA two fifty-six duplicates across every folder and output archive. "
-            "Exact matches auto-skip safely, while same-name conflicts open side-by-side so you stay in complete control."
+            "MomentSort uses fast sixty-four kilobyte edge checks and a compact history cache to verify exact duplicates across every folder and output archive. "
+            "With Match Folder Mode, Copy folders auto-skip safely while Move folders clean verified duplicates, and same-name conflicts open side-by-side."
         ),
     },
     {
         "id": "ch5_fast_summary",
         "narration": (
-            "When you click start, speed adapts automatically to SSDs, hard drives, and memory cards — "
-            "creating folders only as files arrive, so pausing or stopping mid-run never leaves empty directories behind. "
-            "Even closing mid-task protects your progress, and a clean graphical summary shows every memory safely sorted."
+            "Before clicking Start, you can even flip any folder between Copy and Move right on the summary screen with zero re-scan. "
+            "Speed adapts automatically to SSDs, hard drives, and memory cards, creating folders only as files arrive — "
+            "so pausing or stopping mid-run never leaves empty directories behind, and a live graphical dashboard tracks every memory."
         ),
     },
     {
@@ -260,20 +260,21 @@ def _capture_latest_ui_assets(app: QApplication) -> None:
         )
 
     win = MainWindow()
-    win.resize(1380, 920)
+    win.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    win.resize(1380, 900)
     win.clear_input_dirs()
-    f1 = Path(r"D:\PhotosnVideos\STORY OF MY LIFE")
-    f2 = Path(r"E:\MyData\needtosort")
-    f3 = Path(r"C:\Users\subha\Pictures\MegaPhotos")
-    f4 = Path(r"D:\PhotosnVideos\Pictures\Me&Love")
+    f1 = Path(r"D:\Photos\FamilyTrip_2026")
+    f2 = Path(r"E:\SD_Card\DCIM")
+    f3 = Path(r"C:\Photos\CameraRoll")
+    f4 = Path(r"F:\Archives\Travel_Clips")
     for f in (f1, f2, f3, f4):
         win.add_input_dir(f)
     win.set_folder_mode(f1, OperationMode.COPY)
     win.set_folder_mode(f2, OperationMode.MOVE)
     win.set_folder_mode(f3, OperationMode.COPY)
     win.set_folder_mode(f4, OperationMode.MOVE)
-    win._output_edit.setText(r"E:\MyData\STORY OF MY LIFE")
-    win._apply_theme("offwhite")
+    win._output_edit.setText(r"E:\PhotoLibrary")
+    win._apply_theme("dark")
     win.show()
     app.processEvents()
     app.processEvents()
@@ -294,12 +295,12 @@ def _capture_latest_ui_assets(app: QApplication) -> None:
     win.add_input_dir(sample_dir)
     win._output_edit.setText(str(out_sample))
     win._on_scan_finished(sr)
+    win._apply_theme("dark")
     app.processEvents()
     app.processEvents()
     win.grab().save(str(VID_ASSETS / "ui_step2.png"))
 
     # Capture dark Hotel Calendar popup
-    win._apply_theme("dark")
     cal = DateRangeCalendarDialog(
         min_date=date(2024, 3, 15),
         max_date=date(2025, 12, 31),
@@ -309,22 +310,29 @@ def _capture_latest_ui_assets(app: QApplication) -> None:
         is_dark=True,
         parent=win,
     )
+    cal.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
     cal.show()
     app.processEvents()
     app.processEvents()
     cal.grab().save(str(VID_ASSETS / "v054_calendar_dark.png"))
     cal.close()
 
-    # Step 3 Preview (offwhite) & Step 4 Graphical Summary (dark)
-    win._apply_theme("offwhite")
+    # Step 3 Preview (dark) & Step 4 Graphical Summary + Live Sync Bar (dark)
     plan = build_sort_plan(sfs, SortConfig(input_dir=sample_dir, output_dir=out_sample, included_extensions=["jpg"]))
     win._on_plan_finished(plan)
+    win._apply_theme("dark")
     win._go_to_step(2)
     app.processEvents()
     app.processEvents()
     win.grab().save(str(VID_ASSETS / "ui_step3.png"))
 
-    win._apply_theme("dark")
+    win.clear_input_dirs()
+    for f in (f1, f2, f3, f4):
+        win.add_input_dir(f)
+    win.set_folder_mode(f1, OperationMode.COPY)
+    win.set_folder_mode(f2, OperationMode.MOVE)
+    win.set_folder_mode(f3, OperationMode.COPY)
+    win.set_folder_mode(f4, OperationMode.MOVE)
     win._go_to_step(3)
     app.processEvents()
     app.processEvents()

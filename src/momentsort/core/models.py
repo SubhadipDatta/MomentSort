@@ -22,6 +22,7 @@ class ConflictPolicy(str, Enum):
 
 
 class ExactMatchPolicy(str, Enum):
+    MATCH_FOLDER_MODE = "match_folder_mode"
     AUTO_SKIP = "auto_skip"
     FOLLOW_CONFLICT_POLICY = "follow_conflict_policy"
     OVERWRITE = "overwrite"
