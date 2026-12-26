@@ -57,6 +57,17 @@ def get_logo_pixmap(size: int = 64) -> Optional[QPixmap]:
     return None
 
 
+def build_stylesheet(theme_name: str = "offwhite") -> str:
+    """Return theme stylesheet with resolved checkmark asset path."""
+    raw = DARK_STYLESHEET if theme_name == "dark" else OFFWHITE_STYLESHEET
+    chk = find_asset_path("check.svg")
+    if chk is not None:
+        raw = raw.replace("__CHECK_SVG__", chk.resolve().as_posix())
+    else:
+        raw = raw.replace("image: url(__CHECK_SVG__);", "")
+    return raw
+
+
 OFFWHITE_STYLESHEET = """
 QWidget {
     color: #141a17;
@@ -237,8 +248,8 @@ QRadioButton::indicator {
 }
 
 QRadioButton::indicator:checked {
-    border: 5px solid #1f7a5c;
-    background-color: #ffffff;
+    border: 2px solid #1f7a5c;
+    background-color: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5, stop:0 #1f7a5c, stop:0.48 #1f7a5c, stop:0.55 #ffffff, stop:1 #ffffff);
 }
 
 QCheckBox::indicator {
@@ -252,6 +263,7 @@ QCheckBox::indicator {
 QCheckBox::indicator:checked {
     border: 1.5px solid #1f7a5c;
     background-color: #1f7a5c;
+    image: url(__CHECK_SVG__);
 }
 
 QPushButton {
@@ -605,8 +617,8 @@ QRadioButton::indicator:hover {
 }
 
 QRadioButton::indicator:checked {
-    border: 5px solid #34a882;
-    background-color: #121615;
+    border: 2px solid #34a882;
+    background-color: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5, stop:0 #34a882, stop:0.48 #34a882, stop:0.55 #121615, stop:1 #121615);
 }
 
 QCheckBox::indicator {
@@ -624,6 +636,7 @@ QCheckBox::indicator:hover {
 QCheckBox::indicator:checked {
     border: 1.5px solid #34a882;
     background-color: #2e8b6e;
+    image: url(__CHECK_SVG__);
 }
 
 QPushButton {

@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication
 from momentsort import __app_name__, __version__
 from momentsort.core.app_logger import configure_logging
 from momentsort.ui.main_window import MainWindow
-from momentsort.ui.theme import DARK_STYLESHEET, OFFWHITE_STYLESHEET, get_app_icon
+from momentsort.ui.theme import build_stylesheet, get_app_icon
 
 
 def main() -> int:
@@ -25,7 +25,7 @@ def main() -> int:
 
     settings = QSettings("MomentSort", "MomentSort")
     theme = settings.value("ui_theme_v2", "offwhite")
-    app.setStyleSheet(DARK_STYLESHEET if theme == "dark" else OFFWHITE_STYLESHEET)
+    app.setStyleSheet(build_stylesheet(str(theme)))
 
     window = MainWindow()
     window.show()

@@ -67,8 +67,7 @@ from momentsort.ui.conflict_dialog import ConflictReviewDialog
 from momentsort.ui.guide_dialog import GuideDialog
 from momentsort.ui.media_preview import MediaPreviewWidget
 from momentsort.ui.theme import (
-    DARK_STYLESHEET,
-    OFFWHITE_STYLESHEET,
+    build_stylesheet,
     get_app_icon,
 )
 from momentsort.ui.widgets.icons import svg_icon
@@ -420,16 +419,28 @@ class MainWindow(QMainWindow):
         lc.addWidget(t2)
 
         mode_row = QHBoxLayout()
-        self._copy_radio = QRadioButton("Copy files (Safe — preserves all metadata)")
-        self._move_radio = QRadioButton("Move files (Transfers with all metadata)")
+        mode_row.setSpacing(12)
+        self._copy_radio = QPushButton(
+            "Copy Files (Safe)\nKeeps originals untouched and preserves all metadata"
+        )
+        self._copy_radio.setObjectName("optionCard")
+        self._copy_radio.setCheckable(True)
         self._copy_radio.setChecked(True)
+        self._copy_radio.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        self._move_radio = QPushButton(
+            "Move Files\nTransfers originals out of Input with all metadata intact"
+        )
+        self._move_radio.setObjectName("optionCard")
+        self._move_radio.setCheckable(True)
+        self._move_radio.setCursor(Qt.CursorShape.PointingHandCursor)
+
         self._mode_group = QButtonGroup(self)
+        self._mode_group.setExclusive(True)
         self._mode_group.addButton(self._copy_radio)
         self._mode_group.addButton(self._move_radio)
-        mode_row.addWidget(self._copy_radio)
-        mode_row.addSpacing(20)
-        mode_row.addWidget(self._move_radio)
-        mode_row.addStretch()
+        mode_row.addWidget(self._copy_radio, stretch=1)
+        mode_row.addWidget(self._move_radio, stretch=1)
         lc.addLayout(mode_row)
 
         self._dry_run_chk = QCheckBox("Test Mode (simulate without copying or moving any files)")
@@ -861,7 +872,7 @@ class MainWindow(QMainWindow):
         self._settings.setValue("ui_theme_v2", theme_name)
         app = QApplication.instance()
         if app is not None:
-            app.setStyleSheet(DARK_STYLESHEET if theme_name == "dark" else OFFWHITE_STYLESHEET)
+            app.setStyleSheet(build_stylesheet(theme_name))
         self._sync_theme_visuals()
 
     def _sync_theme_visuals(self) -> None:
