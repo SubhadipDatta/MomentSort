@@ -141,19 +141,15 @@ class ModernAlertDialog(QDialog):
         if cancel_text:
             cancel_btn = QPushButton(cancel_text)
             cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            cancel_btn.setMinimumWidth(96)
+            cancel_btn.setMinimumSize(110, 36)
             cancel_btn.clicked.connect(self.reject)
             btn_row.addWidget(cancel_btn)
 
         ok_btn = QPushButton(confirm_text)
         ok_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        ok_btn.setMinimumWidth(116)
+        ok_btn.setMinimumSize(124, 36)
         if destructive:
-            ok_btn.setStyleSheet(
-                "QPushButton { background-color: #dc2626; color: #ffffff; border: 1px solid #b91c1c; "
-                "border-radius: 8px; padding: 8px 16px; font-weight: 700; }"
-                "QPushButton:hover { background-color: #b91c1c; }"
-            )
+            ok_btn.setObjectName("danger")
         else:
             ok_btn.setObjectName("primary")
         ok_btn.setDefault(True)

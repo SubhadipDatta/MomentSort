@@ -108,6 +108,7 @@ class _ScanWorker(QThread):
         recursive: bool,
         exiftool_path: Optional[str],
         resource_manager: AdaptiveResourceManager,
+        controller: Optional[ExecutionController] = None,
     ):
         super().__init__()
         self.input_dirs = input_dirs
@@ -115,6 +116,7 @@ class _ScanWorker(QThread):
         self.recursive = recursive
         self.exiftool_path = exiftool_path
         self.resource_manager = resource_manager
+        self.controller = controller
 
     def run(self) -> None:
         try:
@@ -126,6 +128,7 @@ class _ScanWorker(QThread):
                 exiftool_path=self.exiftool_path,
                 progress_cb=lambda msg, d, t: self.progress.emit(msg, d, t),
                 resource_manager=self.resource_manager,
+                controller=self.controller,
             )
             self.finished_scan.emit(result)
         except Exception as exc:
@@ -228,7 +231,13 @@ class MainWindow(QMainWindow):
         self._last_summary: Optional[ExecutionSummary] = None
         self._exec_controller: Optional[ExecutionController] = None
         self._plan_controller: Optional[ExecutionController] = None
+        self._scan_controller: Optional[ExecutionController] = None
         self._extra_input_dirs: list[Path] = []
+        self._input_modes: dict[str, OperationMode] = {}
+        self._plan_dirty = False
+        self._scan_dirty = False
+        self._advance_target_step: Optional[int] = None
+        self._pending_exec_after_plan = False
         self._tour: Optional[TourOverlay] = None
         self._win32_snap_applied = False
 
@@ -434,36 +443,86 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ Page 1: Folders
     def _build_page1_folders(self) -> QWidget:
+        wrapper = QWidget()
+        outer = QVBoxLayout(wrapper)
+        outer.setContentsMargins(24, 18, 24, 16)
+        outer.setSpacing(12)
+
+        scroll = QScrollArea()
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.viewport().setAutoFillBackground(False)
         page = QWidget()
+        page.setAutoFillBackground(False)
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(28, 22, 28, 20)
-        lay.setSpacing(16)
+        lay.setContentsMargins(0, 0, 10, 0)
+        lay.setSpacing(14)
 
         hdr = QLabel("Folders and Output Layout")
         hdr.setObjectName("pageTitle")
-        sub = QLabel("Choose where your unsorted photos and videos live, and how organized Year/Month folders should look.")
+        sub = QLabel(
+            "Add one or multiple unsorted folders, set Copy or Move per folder (or Copy All / Move All), and choose your Output layout."
+        )
         sub.setObjectName("subheading")
+        sub.setWordWrap(True)
         lay.addWidget(hdr)
         lay.addWidget(sub)
 
         self._folder_card = QFrame()
         self._folder_card.setObjectName("card")
         fc = QVBoxLayout(self._folder_card)
-        fc.setContentsMargins(20, 18, 20, 18)
-        fc.setSpacing(11)
+        fc.setContentsMargins(20, 14, 20, 14)
+        fc.setSpacing(10)
 
-        t1 = QLabel("Source and Destination")
+        in_hdr = QHBoxLayout()
+        in_hdr.setSpacing(8)
+        t1 = QLabel("Source Input Folders")
         t1.setObjectName("sectionTitle")
-        fc.addWidget(t1)
+        self._mixed_mode_badge = QLabel("Custom Mix active")
+        self._mixed_mode_badge.setObjectName("badgeWarn")
+        self._mixed_mode_badge.setVisible(False)
 
-        fc.addWidget(QLabel("Input Folders (add one or multiple unsorted folders)"))
+        self._copy_radio = QPushButton("Copy All (Safe)")
+        self._copy_radio.setFixedHeight(28)
+        self._copy_radio.setCheckable(True)
+        self._copy_radio.setChecked(True)
+        self._copy_radio.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._copy_radio.setToolTip("Set every input folder to Copy mode (keeps all originals untouched)")
+
+        self._move_radio = QPushButton("Move All")
+        self._move_radio.setFixedHeight(28)
+        self._move_radio.setCheckable(True)
+        self._move_radio.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._move_radio.setToolTip("Set every input folder to Move mode (removes originals after transfer)")
+
+        self._mode_group = QButtonGroup(self)
+        self._mode_group.setExclusive(False)
+        self._mode_group.addButton(self._copy_radio)
+        self._mode_group.addButton(self._move_radio)
+        self._copy_radio.clicked.connect(lambda: self._on_global_mode_changed(OperationMode.COPY))
+        self._move_radio.clicked.connect(lambda: self._on_global_mode_changed(OperationMode.MOVE))
+
+        in_hdr.addWidget(t1)
+        in_hdr.addStretch()
+        in_hdr.addWidget(self._mixed_mode_badge)
+        in_hdr.addWidget(self._copy_radio)
+        in_hdr.addWidget(self._move_radio)
+        fc.addLayout(in_hdr)
+
         in_row = QHBoxLayout()
+        in_row.setSpacing(8)
         self._input_edit = QLineEdit()
-        self._input_edit.setPlaceholderText("Select primary input folder...")
-        in_btn = QPushButton("Browse")
+        self._input_edit.setPlaceholderText("Paste a folder path and press Enter, or click Browse Folder...")
+        self._input_edit.textChanged.connect(self._on_inputs_edited)
+        self._input_edit.returnPressed.connect(self._add_typed_input_folder)
+        in_btn = QPushButton("Browse Folder...")
+        in_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        in_btn.setToolTip("Browse for an unsorted photo/video folder and add it to the list")
         in_btn.clicked.connect(self._browse_input)
-        self._add_input_btn = QPushButton("+ Add Folder")
-        self._add_input_btn.setToolTip("Add another Input directory (each scanned cleanly with its subfolders)")
+        self._add_input_btn = QPushButton("+ Add")
+        self._add_input_btn.setObjectName("primary")
+        self._add_input_btn.setToolTip("Add the pasted path (or choose another folder) to the list")
         self._add_input_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._add_input_btn.clicked.connect(self._add_input_folder)
         in_row.addWidget(self._input_edit, stretch=1)
@@ -471,70 +530,79 @@ class MainWindow(QMainWindow):
         in_row.addWidget(self._add_input_btn)
         fc.addLayout(in_row)
 
+        # Unified Selected Folders card stack (shows ALL active folders equally with clean breadcrumbs + Copy | Move pills)
         self._extra_inputs_wrap = QFrame()
         self._extra_inputs_wrap.setObjectName("extraInputsBox")
-        self._extra_inputs_wrap.setStyleSheet(
-            "QFrame#extraInputsBox { border: 1px solid rgba(128,140,134,0.22); border-radius: 8px; padding: 4px 8px; }"
-        )
         self._extra_inputs_layout = QVBoxLayout(self._extra_inputs_wrap)
-        self._extra_inputs_layout.setContentsMargins(6, 6, 6, 6)
-        self._extra_inputs_layout.setSpacing(4)
+        self._extra_inputs_layout.setContentsMargins(12, 10, 12, 10)
+        self._extra_inputs_layout.setSpacing(6)
         self._extra_inputs_wrap.setVisible(False)
         fc.addWidget(self._extra_inputs_wrap)
 
-        self._recursive_chk = QCheckBox("Scan subfolders inside every Input Folder")
+        self._recursive_chk = QCheckBox("Scan subfolders inside every selected Input Folder")
         self._recursive_chk.setChecked(True)
+        self._recursive_chk.toggled.connect(lambda _v: self._on_inputs_edited())
         fc.addWidget(self._recursive_chk)
 
-        fc.addWidget(QLabel("Output Folder (safely merges with any existing Year/Month folders)"))
+        lay.addWidget(self._folder_card)
+
+        # Separate visually distinct card for Output Archive Folder
+        self._output_card = QFrame()
+        self._output_card.setObjectName("card")
+        oc = QVBoxLayout(self._output_card)
+        oc.setContentsMargins(20, 14, 20, 14)
+        oc.setSpacing(10)
+
+        out_hdr = QHBoxLayout()
+        t_out = QLabel("Output Archive Folder")
+        t_out.setObjectName("sectionTitle")
+        out_hint = QLabel("Destination where sorted Year / Month folders will be safely merged")
+        out_hint.setObjectName("subheading")
+        out_hdr.addWidget(t_out)
+        out_hdr.addStretch()
+        out_hdr.addWidget(out_hint)
+        oc.addLayout(out_hdr)
+
         out_row = QHBoxLayout()
+        out_row.setSpacing(8)
+        out_badge = QLabel("OUT")
+        out_badge.setObjectName("badgeOk")
+        out_badge.setFixedHeight(30)
+        out_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._output_edit = QLineEdit()
-        self._output_edit.setPlaceholderText("Select destination folder...")
-        out_btn = QPushButton("Browse")
+        self._output_edit.setPlaceholderText("Select destination archive folder...")
+        self._output_edit.textChanged.connect(
+            lambda _t: (self._mark_plan_dirty(), self._update_template_preview())
+        )
+        out_btn = QPushButton("Browse Folder...")
+        out_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         out_btn.clicked.connect(self._browse_output)
+        out_clear_btn = QPushButton("Clear")
+        out_clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        out_clear_btn.setToolTip("Clear selected Output folder")
+        out_clear_btn.clicked.connect(lambda: self._output_edit.setText(""))
+        out_row.addWidget(out_badge)
         out_row.addWidget(self._output_edit, stretch=1)
         out_row.addWidget(out_btn)
-        fc.addLayout(out_row)
+        out_row.addWidget(out_clear_btn)
+        oc.addLayout(out_row)
 
-        lay.addWidget(self._folder_card)
+        lay.addWidget(self._output_card)
 
         self._layout_card = QFrame()
         self._layout_card.setObjectName("card")
         lc = QVBoxLayout(self._layout_card)
-        lc.setContentsMargins(20, 18, 20, 18)
-        lc.setSpacing(11)
+        lc.setContentsMargins(20, 14, 20, 14)
+        lc.setSpacing(10)
 
-        t2 = QLabel("Action and Folder Format")
+        act_hdr = QHBoxLayout()
+        t2 = QLabel("Folder Layout & Test Mode")
         t2.setObjectName("sectionTitle")
-        lc.addWidget(t2)
-
-        mode_row = QHBoxLayout()
-        mode_row.setSpacing(12)
-        self._copy_radio = QPushButton(
-            "Copy Files (Safe)\nKeeps originals untouched and preserves all metadata"
-        )
-        self._copy_radio.setObjectName("optionCard")
-        self._copy_radio.setCheckable(True)
-        self._copy_radio.setChecked(True)
-        self._copy_radio.setCursor(Qt.CursorShape.PointingHandCursor)
-
-        self._move_radio = QPushButton(
-            "Move Files\nTransfers originals out of Input with all metadata intact"
-        )
-        self._move_radio.setObjectName("optionCard")
-        self._move_radio.setCheckable(True)
-        self._move_radio.setCursor(Qt.CursorShape.PointingHandCursor)
-
-        self._mode_group = QButtonGroup(self)
-        self._mode_group.setExclusive(True)
-        self._mode_group.addButton(self._copy_radio)
-        self._mode_group.addButton(self._move_radio)
-        mode_row.addWidget(self._copy_radio, stretch=1)
-        mode_row.addWidget(self._move_radio, stretch=1)
-        lc.addLayout(mode_row)
-
-        self._dry_run_chk = QCheckBox("Test Mode (simulate without copying or moving any files)")
-        lc.addWidget(self._dry_run_chk)
+        self._dry_run_chk = QCheckBox("Test Mode (simulate without copying or moving files)")
+        act_hdr.addWidget(t2)
+        act_hdr.addStretch()
+        act_hdr.addWidget(self._dry_run_chk)
+        lc.addLayout(act_hdr)
 
         fmt_row = QHBoxLayout()
         fmt_row.setSpacing(12)
@@ -551,12 +619,14 @@ class MainWindow(QMainWindow):
         mid_fmt.addWidget(QLabel("Custom Pattern ({YYYY}, {MMMM}, {MM}, {DD})"))
         self._template_edit = QLineEdit("{YYYY}/{MM}-{MMMM}")
         self._template_edit.textChanged.connect(self._update_template_preview)
+        self._template_edit.textChanged.connect(lambda _t: self._mark_plan_dirty())
         mid_fmt.addWidget(self._template_edit)
 
         right_fmt = QVBoxLayout()
         right_fmt.addWidget(QLabel("No-Date Folder"))
         self._unknown_edit = QLineEdit("Unknown_Date")
         self._unknown_edit.setFixedWidth(140)
+        self._unknown_edit.textChanged.connect(lambda _t: self._mark_plan_dirty())
         right_fmt.addWidget(self._unknown_edit)
 
         fmt_row.addLayout(left_fmt, stretch=3)
@@ -568,26 +638,52 @@ class MainWindow(QMainWindow):
         self._template_preview_lbl.setObjectName("badgeInfo")
         lc.addWidget(self._template_preview_lbl)
         lay.addWidget(self._layout_card)
-
         lay.addStretch()
 
+        scroll.setWidget(page)
+        outer.addWidget(scroll, stretch=1)
+
         cta_row = QHBoxLayout()
+        cta_row.setSpacing(10)
+        self._reset_page1_btn = QPushButton("Reset Defaults")
+        self._reset_page1_btn.setMinimumHeight(40)
+        self._reset_page1_btn.setMinimumWidth(140)
+        self._reset_page1_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._reset_page1_btn.setToolTip("Clear selected folders, output path, and restore default layout settings")
+        self._reset_page1_btn.clicked.connect(self._reset_page1_defaults)
+        cta_row.addWidget(self._reset_page1_btn)
         cta_row.addStretch()
-        self._scan_btn = QPushButton("Scan Input Folder  →")
+        self._scan_pause_btn = QPushButton("Pause")
+        self._scan_pause_btn.setObjectName("warning")
+        self._scan_pause_btn.setMinimumHeight(40)
+        self._scan_pause_btn.setMinimumWidth(130)
+        self._scan_pause_btn.setVisible(False)
+        self._scan_pause_btn.clicked.connect(self._toggle_pause_scan)
+
+        self._scan_stop_btn = QPushButton("Stop Scan")
+        self._scan_stop_btn.setObjectName("danger")
+        self._scan_stop_btn.setMinimumHeight(40)
+        self._scan_stop_btn.setMinimumWidth(120)
+        self._scan_stop_btn.setVisible(False)
+        self._scan_stop_btn.clicked.connect(self._cancel_scan)
+
+        self._scan_btn = QPushButton("Scan Input Folders  →")
         self._scan_btn.setObjectName("primary")
-        self._scan_btn.setMinimumHeight(42)
+        self._scan_btn.setMinimumHeight(40)
         self._scan_btn.setMinimumWidth(220)
         self._scan_btn.clicked.connect(self._start_scan)
+        cta_row.addWidget(self._scan_pause_btn)
+        cta_row.addWidget(self._scan_stop_btn)
         cta_row.addWidget(self._scan_btn)
-        lay.addLayout(cta_row)
-        return page
+        outer.addLayout(cta_row)
+        return wrapper
 
     # ------------------------------------------------------------------ Page 2: Filter & Timeline
     def _build_page2_filters(self) -> QWidget:
         wrapper = QWidget()
         outer = QVBoxLayout(wrapper)
-        outer.setContentsMargins(24, 18, 24, 16)
-        outer.setSpacing(12)
+        outer.setContentsMargins(20, 14, 20, 14)
+        outer.setSpacing(10)
 
         scroll = QScrollArea()
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -597,22 +693,24 @@ class MainWindow(QMainWindow):
         content = QWidget()
         content.setAutoFillBackground(False)
         lay = QVBoxLayout(content)
-        lay.setContentsMargins(0, 0, 10, 0)
-        lay.setSpacing(14)
+        lay.setContentsMargins(0, 0, 8, 0)
+        lay.setSpacing(10)
 
         self._chart_card = MediaChartCard()
         lay.addWidget(self._chart_card)
 
         self._timeline_card = TimelineRangeWidget()
-        self._timeline_card.rangeChanged.connect(self._update_live_filter_stats)
+        self._timeline_card.rangeChanged.connect(
+            lambda: (self._update_live_filter_stats(), self._mark_plan_dirty())
+        )
         lay.addWidget(self._timeline_card)
 
         # File formats card
         self._ext_card = QFrame()
         self._ext_card.setObjectName("card")
         ec = QVBoxLayout(self._ext_card)
-        ec.setContentsMargins(16, 14, 16, 14)
-        ec.setSpacing(8)
+        ec.setContentsMargins(14, 10, 14, 10)
+        ec.setSpacing(6)
         ext_hdr = QHBoxLayout()
         ext_title = QLabel("File Formats (Click to Toggle)")
         ext_title.setObjectName("sectionTitle")
@@ -641,8 +739,8 @@ class MainWindow(QMainWindow):
         self._ign_card = QFrame()
         self._ign_card.setObjectName("card")
         ic = QVBoxLayout(self._ign_card)
-        ic.setContentsMargins(16, 14, 16, 14)
-        ic.setSpacing(8)
+        ic.setContentsMargins(14, 10, 14, 10)
+        ic.setSpacing(6)
         ign_hdr = QHBoxLayout()
         ign_title = QLabel("Detected Junk and Screenshots (Red = Excluded)")
         ign_title.setObjectName("sectionTitle")
@@ -671,8 +769,8 @@ class MainWindow(QMainWindow):
         self._tier_card = QFrame()
         self._tier_card.setObjectName("card")
         tc = QVBoxLayout(self._tier_card)
-        tc.setContentsMargins(16, 14, 16, 14)
-        tc.setSpacing(8)
+        tc.setContentsMargins(14, 10, 14, 10)
+        tc.setSpacing(6)
         tier_hdr = QHBoxLayout()
         tier_title = QLabel("Capture Date Breakdown (Uncheck a fallback tier to exclude those files)")
         tier_title.setObjectName("sectionTitle")
@@ -681,9 +779,10 @@ class MainWindow(QMainWindow):
         tc.addLayout(tier_hdr)
 
         self._tier_rows_layout = QVBoxLayout()
-        self._tier_rows_layout.setSpacing(6)
+        self._tier_rows_layout.setSpacing(5)
         tc.addLayout(self._tier_rows_layout)
         lay.addWidget(self._tier_card)
+        lay.addStretch()
 
         scroll.setWidget(content)
         outer.addWidget(scroll, stretch=1)
@@ -693,6 +792,7 @@ class MainWindow(QMainWindow):
         self._back_to_folders_btn.clicked.connect(lambda: self._go_to_step(0))
 
         self._plan_pause_btn = QPushButton("Pause")
+        self._plan_pause_btn.setObjectName("warning")
         self._plan_pause_btn.setMinimumHeight(40)
         self._plan_pause_btn.setMinimumWidth(120)
         self._plan_pause_btn.setVisible(False)
@@ -818,8 +918,8 @@ class MainWindow(QMainWindow):
     def _build_page4_execute(self) -> QWidget:
         wrapper = QWidget()
         outer = QVBoxLayout(wrapper)
-        outer.setContentsMargins(24, 18, 24, 16)
-        outer.setSpacing(12)
+        outer.setContentsMargins(20, 14, 20, 14)
+        outer.setSpacing(10)
 
         scroll = QScrollArea()
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -830,7 +930,7 @@ class MainWindow(QMainWindow):
         content.setAutoFillBackground(False)
         lay = QVBoxLayout(content)
         lay.setContentsMargins(0, 0, 8, 0)
-        lay.setSpacing(14)
+        lay.setSpacing(10)
 
         # Graphical Summary Dashboard
         self._summary_dashboard = OrganizeSummaryDashboard()
@@ -838,14 +938,14 @@ class MainWindow(QMainWindow):
 
         # Two tall Option Button Stacks (NO dropdowns!)
         stacks_row = QHBoxLayout()
-        stacks_row.setSpacing(14)
+        stacks_row.setSpacing(12)
 
         # Left Stack: Same-Name Different-File Policy
         conflict_card = QFrame()
         conflict_card.setObjectName("card")
         cc = QVBoxLayout(conflict_card)
-        cc.setContentsMargins(16, 14, 16, 14)
-        cc.setSpacing(8)
+        cc.setContentsMargins(14, 12, 14, 12)
+        cc.setSpacing(6)
         ct = QLabel("When Same Filename Exists (Different Content)")
         ct.setObjectName("sectionTitle")
         cc.addWidget(ct)
@@ -878,8 +978,8 @@ class MainWindow(QMainWindow):
         exact_card = QFrame()
         exact_card.setObjectName("card")
         ec = QVBoxLayout(exact_card)
-        ec.setContentsMargins(16, 14, 16, 14)
-        ec.setSpacing(8)
+        ec.setContentsMargins(14, 12, 14, 12)
+        ec.setSpacing(6)
         et = QLabel("When SHA-256 Matches 100% Identically")
         et.setObjectName("sectionTitle")
         ec.addWidget(et)
@@ -932,6 +1032,7 @@ class MainWindow(QMainWindow):
         self._log_edit.setMinimumHeight(140)
         self._log_edit.setVisible(False)
         lay.addWidget(self._log_edit)
+        lay.addStretch()
 
         scroll.setWidget(content)
         outer.addWidget(scroll, stretch=1)
@@ -943,7 +1044,8 @@ class MainWindow(QMainWindow):
         self._open_out_btn.clicked.connect(self._open_output_folder)
 
         self._pause_btn = QPushButton("Pause")
-        self._pause_btn.setMinimumHeight(42)
+        self._pause_btn.setObjectName("warning")
+        self._pause_btn.setMinimumHeight(40)
         self._pause_btn.setMinimumWidth(140)
         self._pause_btn.setVisible(False)
         self._pause_btn.clicked.connect(self._toggle_pause_execute)
@@ -973,6 +1075,11 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ Step Navigation & Themes
     def _go_to_step(self, step: int) -> None:
+        # Auto-rebuild Preview plan seamlessly if layout/filters/modes changed after Scan!
+        if step in (2, 3) and self._plan_dirty and self._scan_result is not None and self._worker is None:
+            self._start_plan(advance_to_step=step)
+            return
+
         if step != 2:
             self._inline_preview.release_media()
 
@@ -1014,6 +1121,8 @@ class MainWindow(QMainWindow):
         self._timeline_card.set_dark_mode(is_dark)
         self._chart_card.set_dark_mode(is_dark)
         self._summary_dashboard.set_dark_mode(is_dark)
+        self._sync_global_action_cards()
+        self._refresh_extra_inputs_ui()
         self._sync_rail_icons()
 
     def _sync_rail_icons(self) -> None:
@@ -1040,20 +1149,26 @@ class MainWindow(QMainWindow):
 
         steps: list[TourStep] = [
             TourStep(
-                "Choose One or Multiple Input Folders",
-                "Pick your source folder or click '+ Add Folder' to scan several folders/drives together. Existing files in Output and all inputs are verified with SHA-256.",
+                "Add Multiple Input Folders & Pick Copy / Move",
+                "Add one or multiple unsorted folders, then set green Copy or amber Move per folder (or Copy All / Move All in the header).",
                 lambda: self._folder_card,
                 lambda: self._go_to_step(0),
             ),
             TourStep(
-                "Copy vs. Move & Folder Format",
-                "Choose Copy (safe default) or Move, test safely with Test Mode, and pick clean folder names like 2026/06-June.",
+                "Choose Separate Output Archive Folder",
+                "Pick your destination archive here — existing Year/Month folders merge safely using compact cached SHA-256 history.",
+                lambda: self._output_card,
+                lambda: self._go_to_step(0),
+            ),
+            TourStep(
+                "Folder Format, Test Mode & Reset",
+                "Preview clean chronological paths like 2026/06-June, simulate safely with Test Mode, or reset Step 1 anytime.",
                 lambda: self._layout_card,
                 lambda: self._go_to_step(0),
             ),
             TourStep(
-                "Scan Your Media",
-                "MomentSort uses its built-in high-speed ExifTool engine to inspect all photos and videos and moves automatically to Filters.",
+                "Scan Folders (With Pause & Safe Exit)",
+                "MomentSort scans folders and camera metadata in parallel with built-in ExifTool, letting you Pause, Stop, or safely confirm exit.",
                 lambda: self._scan_btn,
                 lambda: self._go_to_step(0),
             ),
@@ -1317,6 +1432,7 @@ class MainWindow(QMainWindow):
         data = {
             "input_dir": self._input_edit.text().strip(),
             "input_dirs": [str(p) for p in self._collect_input_dirs()],
+            "input_modes": {k: m.value for k, m in self._input_modes.items()},
             "output_dir": self._output_edit.text().strip(),
             "recursive": self._recursive_chk.isChecked(),
             "operation_mode": "move" if self._move_radio.isChecked() else "copy",
@@ -1351,6 +1467,14 @@ class MainWindow(QMainWindow):
         else:
             self._input_edit.setText(data.get("input_dir", ""))
             self._extra_input_dirs = []
+        self._input_modes.clear()
+        raw_modes = data.get("input_modes")
+        if isinstance(raw_modes, dict):
+            for k, v in raw_modes.items():
+                try:
+                    self._input_modes[str(k)] = OperationMode(str(v))
+                except ValueError:
+                    pass
         self._refresh_extra_inputs_ui()
         self._output_edit.setText(data.get("output_dir", ""))
         self._recursive_chk.setChecked(bool(data.get("recursive", True)))
@@ -1390,23 +1514,42 @@ class MainWindow(QMainWindow):
             self._preset_combo.setCurrentIndex(self._preset_combo.count() - 1)
 
     def _load_settings(self) -> None:
-        self._input_edit.setText(self._settings.value("input_dir", ""))
         raw_extras = self._settings.value("extra_input_dirs_json", "[]")
         try:
             self._extra_input_dirs = [Path(p) for p in json.loads(str(raw_extras)) if str(p).strip()]
         except Exception:
             self._extra_input_dirs = []
+        legacy_in = str(self._settings.value("input_dir", "")).strip()
+        if legacy_in and all(self._norm_dir_key(p) != self._norm_dir_key(Path(legacy_in)) for p in self._extra_input_dirs):
+            self._extra_input_dirs.insert(0, Path(legacy_in))
+        self._input_edit.blockSignals(True)
+        self._input_edit.setText("")
+        self._input_edit.blockSignals(False)
+        raw_modes = self._settings.value("input_modes_json", "{}")
+        try:
+            loaded_m = json.loads(str(raw_modes))
+            self._input_modes = {
+                str(k): OperationMode(str(v)) for k, v in loaded_m.items() if str(v) in ("copy", "move")
+            }
+        except Exception:
+            self._input_modes = {}
         self._refresh_extra_inputs_ui()
+        self._sync_global_action_cards()
         self._output_edit.setText(self._settings.value("output_dir", ""))
         saved_tpl = self._settings.value("folder_template", "{YYYY}/{MM}-{MMMM}")
         self._set_template_value(saved_tpl)
         self._unknown_edit.setText(self._settings.value("unknown_folder", "Unknown_Date"))
 
     def _save_settings(self) -> None:
-        self._settings.setValue("input_dir", self._input_edit.text().strip())
+        all_dirs = self._collect_input_dirs()
+        self._settings.setValue("input_dir", "")
         self._settings.setValue(
             "extra_input_dirs_json",
-            json.dumps([str(p) for p in self._extra_input_dirs]),
+            json.dumps([str(p) for p in all_dirs]),
+        )
+        self._settings.setValue(
+            "input_modes_json",
+            json.dumps({k: m.value for k, m in self._input_modes.items()}),
         )
         self._settings.setValue("output_dir", self._output_edit.text().strip())
         self._settings.setValue("folder_template", self._template_edit.text().strip())
@@ -1418,8 +1561,26 @@ class MainWindow(QMainWindow):
         self._log_edit.appendPlainText(text)
         configure_logging().info(text)
 
-    def _set_busy(self, busy: bool, executing: bool = False, planning: bool = False) -> None:
+    def _set_busy(
+        self,
+        busy: bool,
+        executing: bool = False,
+        planning: bool = False,
+        scanning: bool = False,
+    ) -> None:
+        self._scan_btn.setVisible(not scanning)
         self._scan_btn.setEnabled(not busy)
+        if hasattr(self, "_scan_pause_btn"):
+            self._scan_pause_btn.setVisible(scanning)
+            self._scan_pause_btn.setEnabled(scanning)
+            self._scan_pause_btn.setText("Pause Scan")
+            self._scan_pause_btn.setObjectName("warning")
+            self._scan_pause_btn.style().unpolish(self._scan_pause_btn)
+            self._scan_pause_btn.style().polish(self._scan_pause_btn)
+        if hasattr(self, "_scan_stop_btn"):
+            self._scan_stop_btn.setVisible(scanning)
+            self._scan_stop_btn.setEnabled(scanning)
+            self._scan_stop_btn.setText("Stop Scan")
         if hasattr(self, "_back_to_folders_btn"):
             self._back_to_folders_btn.setEnabled(not busy)
         self._to_preview_btn.setVisible(not planning)
@@ -1428,7 +1589,7 @@ class MainWindow(QMainWindow):
             self._plan_pause_btn.setVisible(planning)
             self._plan_pause_btn.setEnabled(planning)
             self._plan_pause_btn.setText("Pause")
-            self._plan_pause_btn.setObjectName("")
+            self._plan_pause_btn.setObjectName("warning")
             self._plan_pause_btn.style().unpolish(self._plan_pause_btn)
             self._plan_pause_btn.style().polish(self._plan_pause_btn)
         if hasattr(self, "_plan_cancel_btn"):
@@ -1444,16 +1605,16 @@ class MainWindow(QMainWindow):
                 if idx == 0:
                     btn.setEnabled(True)
                 elif idx == 1:
-                    btn.setEnabled(self._scan_result is not None)
+                    btn.setEnabled((self._scan_result is not None) and (not self._scan_dirty))
                 else:
-                    btn.setEnabled(bool(self._plan))
+                    btn.setEnabled(bool(self._plan) and (not self._scan_dirty))
         self._execute_btn.setVisible(not executing)
         self._execute_btn.setEnabled((not busy) and bool(self._plan))
         if hasattr(self, "_pause_btn"):
             self._pause_btn.setVisible(executing)
             self._pause_btn.setEnabled(executing)
             self._pause_btn.setText("Pause")
-            self._pause_btn.setObjectName("")
+            self._pause_btn.setObjectName("warning")
             self._pause_btn.style().unpolish(self._pause_btn)
             self._pause_btn.style().polish(self._pause_btn)
         if hasattr(self, "_stop_btn"):
@@ -1463,37 +1624,213 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ Helpers & Dynamic Filtering
     def _browse_input(self) -> None:
-        chosen = QFileDialog.getExistingDirectory(self, "Select Primary Input Folder", self._input_edit.text())
+        dirs = self._collect_input_dirs()
+        start_dir = str(dirs[-1]) if dirs else ""
+        chosen = QFileDialog.getExistingDirectory(self, "Select Input Folder", start_dir)
         if chosen:
-            self._input_edit.setText(chosen)
+            self.add_input_dir(Path(chosen))
+
+    def _add_typed_input_folder(self) -> None:
+        txt = self._input_edit.text().strip()
+        if txt:
+            self._input_edit.blockSignals(True)
+            self._input_edit.setText("")
+            self._input_edit.blockSignals(False)
+            self.add_input_dir(Path(txt))
 
     def _add_input_folder(self) -> None:
-        start_dir = str(self._extra_input_dirs[-1]) if self._extra_input_dirs else self._input_edit.text()
+        txt = self._input_edit.text().strip()
+        if txt:
+            self._add_typed_input_folder()
+            return
+        dirs = self._collect_input_dirs()
+        start_dir = str(dirs[-1]) if dirs else ""
         chosen = QFileDialog.getExistingDirectory(self, "Add Input Folder", start_dir)
         if not chosen:
             return
         self.add_input_dir(Path(chosen))
 
-    def add_input_dir(self, folder: Path) -> None:
-        """Append an additional input folder cleanly without duplicating primary or existing rows."""
-        primary = self._input_edit.text().strip()
-        if not primary:
-            self._input_edit.setText(str(folder))
+    def clear_input_dirs(self) -> None:
+        """Clear all selected input folders and per-folder mode overrides."""
+        self._input_edit.blockSignals(True)
+        self._input_edit.setText("")
+        self._input_edit.blockSignals(False)
+        self._extra_input_dirs.clear()
+        self._input_modes.clear()
+        self._on_inputs_edited()
+
+    def _reset_page1_defaults(self) -> None:
+        """Reset Step 1 folders, action mode, and destination layout presets cleanly."""
+        self._input_edit.blockSignals(True)
+        self._input_edit.setText("")
+        self._input_edit.blockSignals(False)
+        self._extra_input_dirs.clear()
+        self._input_modes.clear()
+        self._output_edit.setText("")
+        self._recursive_chk.setChecked(True)
+        self._dry_run_chk.setChecked(False)
+        self._on_global_mode_changed(OperationMode.COPY)
+        self._set_template_value("{YYYY}/{MM}-{MMMM}")
+        self._unknown_edit.setText("Unknown_Date")
+        self._scan_result = None
+        self._plan = []
+        self._scan_dirty = False
+        self._plan_dirty = False
+        for idx in (1, 2, 3):
+            self._nav_buttons[idx].setEnabled(False)
+        self._update_template_preview()
+        self._refresh_extra_inputs_ui()
+        self._status_lbl.setText("Step 1 reset to defaults — select Input and Output folders to begin.")
+        self._log("Reset Step 1 folders and layout to defaults.")
+
+    @staticmethod
+    def _norm_dir_key(folder: Path) -> str:
+        return os.path.normcase(os.path.abspath(str(folder)))
+
+    def _default_op_mode(self) -> OperationMode:
+        return OperationMode.MOVE if self._move_radio.isChecked() else OperationMode.COPY
+
+    def get_folder_mode(self, folder: Path) -> OperationMode:
+        key = self._norm_dir_key(folder)
+        return self._input_modes.get(key, self._default_op_mode())
+
+    def set_folder_mode(self, folder: Path, mode: OperationMode) -> None:
+        key = self._norm_dir_key(folder)
+        self._input_modes[key] = mode
+        self._sync_global_action_cards()
+        self._refresh_extra_inputs_ui()
+        self._sync_existing_plan_modes()
+
+    def _sync_global_action_cards(self) -> None:
+        """Keep Copy All / Move All header pills & mixed-mode banner aligned with per-folder modes."""
+        dirs = self._collect_input_dirs()
+        is_dark = self._settings.value("ui_theme_v2", "offwhite") == "dark"
+        inactive_pill = (
+            f"QPushButton {{ background: transparent; color: {'#a3b2ab' if is_dark else '#516059'}; "
+            f"border: 1px solid {'#36463f' if is_dark else '#c9d4ce'}; border-radius: 7px; "
+            f"padding: 3px 12px; font-size: 11px; font-weight: 600; }}"
+            f"QPushButton:hover {{ border-color: #34a882; color: {'#ffffff' if is_dark else '#141a17'}; }}"
+        )
+        copy_active_pill = (
+            "QPushButton { background-color: #1f7a5c; color: #ffffff; border: 1px solid #34a882; "
+            "border-radius: 7px; padding: 3px 14px; font-size: 11px; font-weight: 700; }"
+        )
+        move_active_pill = (
+            "QPushButton { background-color: #b45309; color: #ffffff; border: 1px solid #f59e0b; "
+            "border-radius: 7px; padding: 3px 14px; font-size: 11px; font-weight: 700; }"
+        )
+
+        if dirs:
+            modes = [self.get_folder_mode(d) for d in dirs]
+            unique = set(modes)
+            self._copy_radio.blockSignals(True)
+            self._move_radio.blockSignals(True)
+            if len(unique) > 1:
+                self._copy_radio.setChecked(False)
+                self._move_radio.setChecked(False)
+                if hasattr(self, "_mixed_mode_badge"):
+                    c_cnt = sum(1 for m in modes if m == OperationMode.COPY)
+                    m_cnt = sum(1 for m in modes if m == OperationMode.MOVE)
+                    self._mixed_mode_badge.setText(f"Custom Mix: {c_cnt} Copy • {m_cnt} Move")
+                    self._mixed_mode_badge.setVisible(True)
+            else:
+                only = next(iter(unique))
+                self._copy_radio.setChecked(only == OperationMode.COPY)
+                self._move_radio.setChecked(only == OperationMode.MOVE)
+                if hasattr(self, "_mixed_mode_badge"):
+                    self._mixed_mode_badge.setVisible(False)
+            self._copy_radio.blockSignals(False)
+            self._move_radio.blockSignals(False)
+        else:
+            if hasattr(self, "_mixed_mode_badge"):
+                self._mixed_mode_badge.setVisible(False)
+
+        self._copy_radio.setStyleSheet(copy_active_pill if self._copy_radio.isChecked() else inactive_pill)
+        self._move_radio.setStyleSheet(move_active_pill if self._move_radio.isChecked() else inactive_pill)
+
+    def _on_global_mode_changed(self, mode: OperationMode) -> None:
+        # Apply Copy All / Move All cleanly to every selected folder & live preview items
+        self._copy_radio.blockSignals(True)
+        self._move_radio.blockSignals(True)
+        self._copy_radio.setChecked(mode == OperationMode.COPY)
+        self._move_radio.setChecked(mode == OperationMode.MOVE)
+        self._copy_radio.blockSignals(False)
+        self._move_radio.blockSignals(False)
+        for d in self._collect_input_dirs():
+            self._input_modes[self._norm_dir_key(d)] = mode
+        self._sync_global_action_cards()
+        self._refresh_extra_inputs_ui()
+        self._sync_existing_plan_modes()
+
+    def _sync_existing_plan_modes(self) -> None:
+        """Immediately reflect per-folder Copy vs Move edits inside existing Preview cards & Summary."""
+        if not self._plan:
             return
-        norm_new = os.path.normcase(os.path.abspath(str(folder)))
-        existing = {os.path.normcase(os.path.abspath(primary))}
-        existing.update(os.path.normcase(os.path.abspath(str(p))) for p in self._extra_input_dirs)
-        if norm_new in existing:
+        default_mode = self._default_op_mode()
+        for item in self._plan:
+            root = item.source_file.source_root or (
+                self._collect_input_dirs()[0] if self._collect_input_dirs() else item.source_file.path.parent
+            )
+            m = self._input_modes.get(self._norm_dir_key(root), default_mode)
+            if item.action in ("copy", "move"):
+                item.action = "move" if m == OperationMode.MOVE else "copy"
+        self._refresh_plan_summary_and_cards()
+
+    def _on_inputs_edited(self) -> None:
+        self._sync_global_action_cards()
+        self._refresh_extra_inputs_ui()
+        if self._scan_result is not None:
+            self._scan_dirty = True
+            self._plan = []
+            self._plan_dirty = False
+            self._nav_buttons[1].setEnabled(False)
+            self._nav_buttons[2].setEnabled(False)
+            self._nav_buttons[3].setEnabled(False)
+            self._status_lbl.setText("Input folder options changed — click 'Scan Input Folders' to refresh.")
+
+    def _mark_plan_dirty(self) -> None:
+        if self._plan:
+            self._plan_dirty = True
+            self._status_lbl.setText("Options updated — Preview will auto-refresh when opened.")
+
+    def add_input_dir(self, folder: Path) -> None:
+        """Append an input folder cleanly into the unified list without duplicates."""
+        primary = self._input_edit.text().strip()
+        if primary:
+            # Promote any manually typed path into _extra_input_dirs so the picker box stays clean
+            p_path = Path(primary)
+            p_key = self._norm_dir_key(p_path)
+            if all(self._norm_dir_key(e) != p_key for e in self._extra_input_dirs):
+                self._extra_input_dirs.insert(0, p_path)
+                self._input_modes.setdefault(p_key, self._default_op_mode())
+            self._input_edit.blockSignals(True)
+            self._input_edit.setText("")
+            self._input_edit.blockSignals(False)
+
+        norm_new = self._norm_dir_key(folder)
+        if any(self._norm_dir_key(p) == norm_new for p in self._extra_input_dirs):
             return
         self._extra_input_dirs.append(folder)
-        self._refresh_extra_inputs_ui()
+        self._input_modes.setdefault(norm_new, self._default_op_mode())
+        self._on_inputs_edited()
 
     def remove_input_dir(self, folder: Path) -> None:
-        norm_rm = os.path.normcase(os.path.abspath(str(folder)))
-        self._extra_input_dirs = [
-            p for p in self._extra_input_dirs if os.path.normcase(os.path.abspath(str(p))) != norm_rm
-        ]
-        self._refresh_extra_inputs_ui()
+        norm_rm = self._norm_dir_key(folder)
+        self._input_modes.pop(norm_rm, None)
+        primary = self._input_edit.text().strip()
+        if primary and self._norm_dir_key(Path(primary)) == norm_rm:
+            if self._extra_input_dirs:
+                nxt = self._extra_input_dirs.pop(0)
+                self._input_edit.blockSignals(True)
+                self._input_edit.setText(str(nxt))
+                self._input_edit.blockSignals(False)
+            else:
+                self._input_edit.blockSignals(True)
+                self._input_edit.setText("")
+                self._input_edit.blockSignals(False)
+        else:
+            self._extra_input_dirs = [p for p in self._extra_input_dirs if self._norm_dir_key(p) != norm_rm]
+        self._on_inputs_edited()
 
     def _collect_input_dirs(self) -> list[Path]:
         dirs: list[Path] = []
@@ -1506,11 +1843,53 @@ class MainWindow(QMainWindow):
         for raw in candidates:
             if not raw.strip():
                 continue
-            key = os.path.normcase(os.path.abspath(raw))
+            key = self._norm_dir_key(Path(raw))
             if key not in seen:
                 seen.add(key)
                 dirs.append(Path(raw))
         return dirs
+
+    @staticmethod
+    def _format_folder_parts(folder: Path) -> tuple[str, str, str]:
+        """Return (display_name, location_badge, clean_breadcrumb_parent) cross-platform."""
+        name = folder.name or str(folder)
+        drive = folder.drive
+        if drive:
+            if drive.startswith("\\\\"):
+                badge = "Network"
+            else:
+                badge = f"{drive.rstrip('\\/')} Drive"
+        elif str(folder).startswith("/Volumes/"):
+            vols = [pt for pt in folder.parts if pt not in ("/", "Volumes")]
+            badge = vols[0] if vols else "Volume"
+        else:
+            badge = "Local"
+
+        parent = folder.parent
+        if parent == folder:
+            breadcrumb = "Drive Root"
+        else:
+            segs: list[str] = []
+            for pt in parent.parts:
+                cleaned = pt.rstrip("\\/")
+                if not cleaned:
+                    cleaned = "/"
+                segs.append(cleaned)
+            breadcrumb = "  ›  ".join(segs) if segs else str(parent)
+        return name, badge, breadcrumb
+
+    @classmethod
+    def _format_breadcrumb_inline(cls, path_str: str) -> str:
+        """Render a full path cleanly with chevron separators for preview banners."""
+        clean = path_str.strip()
+        if not clean:
+            return "<Output>"
+        p = Path(clean)
+        segs: list[str] = []
+        for pt in p.parts:
+            part = pt.rstrip("\\/")
+            segs.append(part if part else "/")
+        return "  ›  ".join(segs) if segs else clean
 
     def _refresh_extra_inputs_ui(self) -> None:
         while self._extra_inputs_layout.count():
@@ -1518,29 +1897,161 @@ class MainWindow(QMainWindow):
             w = child.widget()
             if w:
                 w.hide()
+                w.setParent(None)
                 w.deleteLater()
-        if not self._extra_input_dirs:
+
+        dirs = self._collect_input_dirs()
+        if not dirs:
             self._extra_inputs_wrap.setVisible(False)
+            self._extra_inputs_wrap.updateGeometry()
             return
-        hdr = QLabel(f"Additional Input Folders ({len(self._extra_input_dirs)} queued):")
-        hdr.setObjectName("subheading")
-        hdr.setStyleSheet("font-size: 11px; font-weight: 600; border: none;")
-        self._extra_inputs_layout.addWidget(hdr)
-        for p in self._extra_input_dirs:
-            row_w = QWidget()
-            rl = QHBoxLayout(row_w)
-            rl.setContentsMargins(2, 1, 2, 1)
-            rl.setSpacing(8)
-            lbl = QLabel(str(p))
-            lbl.setStyleSheet("border: none; font-size: 12px;")
-            rm_btn = QPushButton("Remove")
+
+        is_dark = self._settings.value("ui_theme_v2", "offwhite") == "dark"
+        box_bg = "#141a18" if is_dark else "#f8faf9"
+        box_bdr = "#2b3732" if is_dark else "#d6dfd9"
+        row_bg = "#1b2421" if is_dark else "#ffffff"
+        row_bdr = "#2d3b35" if is_dark else "#dce4df"
+        num_bg = "#1b332b" if is_dark else "#e6f4ee"
+        num_fg = "#9ce0c5" if is_dark else "#145942"
+        badge_bg = "#232e2a" if is_dark else "#eef3f0"
+        badge_fg = "#b4c3bc" if is_dark else "#45544d"
+        badge_bdr = "#35453e" if is_dark else "#d3ddd7"
+        txt_fg = "#edf2ef" if is_dark else "#141a17"
+        sub_fg = "#8f9e97" if is_dark else "#63726b"
+        inactive_pill = (
+            f"QPushButton {{ background: transparent; color: {'#a3b2ab' if is_dark else '#516059'}; "
+            f"border: 1px solid {'#36463f' if is_dark else '#c9d4ce'}; border-radius: 7px; "
+            f"padding: 3px 12px; font-size: 11px; font-weight: 600; }}"
+            f"QPushButton:hover {{ border-color: #34a882; color: {'#ffffff' if is_dark else '#141a17'}; }}"
+        )
+        clear_pill = (
+            f"QPushButton {{ background: transparent; color: {'#e59898' if is_dark else '#9f2d2d'}; "
+            f"border: 1px solid {'#523535' if is_dark else '#e7c6c6'}; border-radius: 7px; "
+            f"padding: 3px 12px; font-size: 11px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background: {'#3a2222' if is_dark else '#fdf2f2'}; border-color: #c94a4a; }}"
+        )
+        rm_pill = (
+            f"QPushButton {{ background: transparent; color: {'#a3b2ab' if is_dark else '#63726b'}; "
+            f"border: 1px solid {'#36463f' if is_dark else '#cfd9d4'}; border-radius: 7px; "
+            f"padding: 0px; font-size: 13px; font-weight: 700; }}"
+            f"QPushButton:hover {{ background: {'#3a2222' if is_dark else '#fdf2f2'}; "
+            f"border-color: #c94a4a; color: {'#fda4a4' if is_dark else '#b91c1c'}; }}"
+        )
+        copy_active_pill = (
+            "QPushButton { background-color: #1f7a5c; color: #ffffff; border: 1px solid #34a882; "
+            "border-radius: 7px; padding: 3px 14px; font-size: 11px; font-weight: 700; }"
+        )
+        move_active_pill = (
+            "QPushButton { background-color: #b45309; color: #ffffff; border: 1px solid #f59e0b; "
+            "border-radius: 7px; padding: 3px 14px; font-size: 11px; font-weight: 700; }"
+        )
+
+        self._extra_inputs_wrap.setStyleSheet(
+            f"QFrame#extraInputsBox {{ background-color: {box_bg}; border: 1px solid {box_bdr}; border-radius: 10px; }}"
+        )
+
+        # Toolbar row with folder count + Clear List button (Copy All / Move All live in Source Input header)
+        top_bar = QWidget()
+        top_bar.setMinimumHeight(32)
+        tb_lay = QHBoxLayout(top_bar)
+        tb_lay.setContentsMargins(2, 0, 2, 4)
+        tb_lay.setSpacing(8)
+        noun = "folder" if len(dirs) == 1 else "folders"
+        hdr = QLabel(f"Selected Input Folders ({len(dirs)} {noun} — pick Copy or Move per folder)")
+        hdr.setStyleSheet(f"font-size: 12px; font-weight: 700; color: {txt_fg}; border: none; background: transparent;")
+        tb_lay.addWidget(hdr)
+        tb_lay.addStretch()
+
+        clear_all_btn = QPushButton("Clear List")
+        clear_all_btn.setFixedHeight(26)
+        clear_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        clear_all_btn.setToolTip("Remove all selected input folders")
+        clear_all_btn.setStyleSheet(clear_pill)
+        clear_all_btn.clicked.connect(self.clear_input_dirs)
+
+        tb_lay.addWidget(clear_all_btn)
+        self._extra_inputs_layout.addWidget(top_bar)
+
+        for idx, p in enumerate(dirs, start=1):
+            row_card = QFrame()
+            row_card.setMinimumHeight(56)
+            row_card.setStyleSheet(
+                f"QFrame {{ background-color: {row_bg}; border: 1px solid {row_bdr}; border-radius: 9px; }}"
+            )
+            rl = QHBoxLayout(row_card)
+            rl.setContentsMargins(12, 8, 10, 8)
+            rl.setSpacing(10)
+
+            idx_badge = QLabel(f"{idx:02d}")
+            idx_badge.setFixedSize(28, 28)
+            idx_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            idx_badge.setStyleSheet(
+                f"background-color: {num_bg}; color: {num_fg}; border: none; "
+                "border-radius: 8px; font-size: 11px; font-weight: 700;"
+            )
+
+            folder_name, drive_badge, crumb_parent = self._format_folder_parts(p)
+            info_col = QVBoxLayout()
+            info_col.setContentsMargins(0, 0, 0, 0)
+            info_col.setSpacing(2)
+
+            title_line = QHBoxLayout()
+            title_line.setContentsMargins(0, 0, 0, 0)
+            title_line.setSpacing(6)
+            name_lbl = QLabel(folder_name)
+            name_lbl.setToolTip(str(p))
+            name_lbl.setStyleSheet(
+                f"color: {txt_fg}; border: none; background: transparent; font-size: 13px; font-weight: 700;"
+            )
+            drv_lbl = QLabel(drive_badge)
+            drv_lbl.setStyleSheet(
+                f"background-color: {badge_bg}; color: {badge_fg}; border: 1px solid {badge_bdr}; "
+                "border-radius: 5px; padding: 1px 6px; font-size: 10px; font-weight: 600;"
+            )
+            title_line.addWidget(name_lbl)
+            title_line.addWidget(drv_lbl)
+            title_line.addStretch()
+
+            crumb_lbl = QLabel(crumb_parent)
+            crumb_lbl.setToolTip(str(p))
+            crumb_lbl.setStyleSheet(
+                f"color: {sub_fg}; border: none; background: transparent; font-size: 11px; font-weight: 500;"
+            )
+            info_col.addLayout(title_line)
+            info_col.addWidget(crumb_lbl)
+
+            cur_m = self.get_folder_mode(p)
+            copy_pill = QPushButton("Copy")
+            copy_pill.setFixedHeight(28)
+            copy_pill.setCursor(Qt.CursorShape.PointingHandCursor)
+            copy_pill.setToolTip("Keep originals safe inside this folder")
+            copy_pill.setStyleSheet(copy_active_pill if cur_m == OperationMode.COPY else inactive_pill)
+            copy_pill.clicked.connect(lambda _c=False, target=p: self.set_folder_mode(target, OperationMode.COPY))
+
+            move_pill = QPushButton("Move")
+            move_pill.setFixedHeight(28)
+            move_pill.setCursor(Qt.CursorShape.PointingHandCursor)
+            move_pill.setToolTip("Move originals out of this folder into Output")
+            move_pill.setStyleSheet(move_active_pill if cur_m == OperationMode.MOVE else inactive_pill)
+            move_pill.clicked.connect(lambda _c=False, target=p: self.set_folder_mode(target, OperationMode.MOVE))
+
+            rm_btn = QPushButton("✕")
+            rm_btn.setFixedSize(28, 28)
             rm_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            rm_btn.setStyleSheet("padding: 3px 10px; font-size: 11px;")
+            rm_btn.setToolTip("Remove this folder from list")
+            rm_btn.setStyleSheet(rm_pill)
             rm_btn.clicked.connect(lambda _chk=False, target=p: self.remove_input_dir(target))
-            rl.addWidget(lbl, stretch=1)
+
+            rl.addWidget(idx_badge)
+            rl.addLayout(info_col, stretch=1)
+            rl.addWidget(copy_pill)
+            rl.addWidget(move_pill)
             rl.addWidget(rm_btn)
-            self._extra_inputs_layout.addWidget(row_w)
+            self._extra_inputs_layout.addWidget(row_card)
+
         self._extra_inputs_wrap.setVisible(True)
+        self._extra_inputs_layout.activate()
+        self._extra_inputs_wrap.updateGeometry()
 
     def _browse_output(self) -> None:
         chosen = QFileDialog.getExistingDirectory(self, "Select Output Folder", self._output_edit.text())
@@ -1567,9 +2078,13 @@ class MainWindow(QMainWindow):
 
     def _update_template_preview(self) -> None:
         ok, preview = validate_folder_template(self._template_edit.text())
+        out_root = self._format_breadcrumb_inline(self._output_edit.text())
+        preview_crumbs = "  ›  ".join(part for part in preview.replace("\\", "/").split("/") if part)
         if ok:
             self._template_preview_lbl.setObjectName("badgeInfo")
-            self._template_preview_lbl.setText(f"Example Output Path:   <Output>/{preview}/IMG_001.jpg")
+            self._template_preview_lbl.setText(
+                f"Destination Preview:   {out_root}  ›  {preview_crumbs}  ›  IMG_001.jpg"
+            )
         else:
             self._template_preview_lbl.setObjectName("badgeWarn")
             self._template_preview_lbl.setText(f"Invalid template: {preview}")
@@ -1672,6 +2187,7 @@ class MainWindow(QMainWindow):
         self._sync_chip_toggle_labels()
         self._rebuild_tier_cards()
         self._refresh_timeline_dates()
+        self._mark_plan_dirty()
 
     def _select_conflict_policy(self, pol: ConflictPolicy, rebuild: bool = True) -> None:
         self._conflict_policy = pol
@@ -1703,10 +2219,15 @@ class MainWindow(QMainWindow):
             return None
 
         d_from, d_to = self._timeline_card.selected_range()
-        mode = OperationMode.MOVE if self._move_radio.isChecked() else OperationMode.COPY
+        mode = self._default_op_mode()
+        modes_map = {
+            self._norm_dir_key(d): self.get_folder_mode(d)
+            for d in in_dirs
+        }
         return SortConfig(
             input_dir=in_dirs[0],
             input_dirs=in_dirs,
+            input_modes=modes_map,
             output_dir=out_dir,
             recursive=self._recursive_chk.isChecked(),
             operation_mode=mode,
@@ -1746,8 +2267,11 @@ class MainWindow(QMainWindow):
         self._save_settings()
         out_dir = Path(self._output_edit.text().strip())
         self._plan = []
+        self._plan_dirty = False
+        self._scan_dirty = False
         self._last_summary = None
-        self._set_busy(True)
+        self._scan_controller = ExecutionController()
+        self._set_busy(True, scanning=True)
         self._progress_bar.setRange(0, 0)
         self._begin_op_timer("Scan", 0)
         self._status_lbl.setText(
@@ -1761,6 +2285,7 @@ class MainWindow(QMainWindow):
             recursive=self._recursive_chk.isChecked(),
             exiftool_path=self._exiftool_custom_path,
             resource_manager=self._resource_manager,
+            controller=self._scan_controller,
         )
         worker.progress.connect(self._on_scan_progress)
         worker.finished_scan.connect(self._on_scan_finished)
@@ -1768,7 +2293,36 @@ class MainWindow(QMainWindow):
         self._worker = worker
         worker.start()
 
+    def _toggle_pause_scan(self) -> None:
+        if not self._scan_controller:
+            return
+        if self._scan_controller.is_paused:
+            self._scan_controller.resume()
+            self._resume_op_timer()
+            self._scan_pause_btn.setText("Pause Scan")
+            self._scan_pause_btn.setObjectName("warning")
+            self._status_lbl.setText("Resumed scanning folders and metadata...")
+        else:
+            self._scan_controller.pause()
+            self._pause_op_timer()
+            self._scan_pause_btn.setText("Resume Scan")
+            self._scan_pause_btn.setObjectName("primary")
+            self._status_lbl.setText("Scan paused — click Resume Scan or Stop Scan.")
+        self._scan_pause_btn.style().unpolish(self._scan_pause_btn)
+        self._scan_pause_btn.style().polish(self._scan_pause_btn)
+
+    def _cancel_scan(self) -> None:
+        if not self._scan_controller:
+            return
+        self._scan_stop_btn.setEnabled(False)
+        self._scan_stop_btn.setText("Stopping...")
+        self._scan_pause_btn.setEnabled(False)
+        self._scan_controller.stop()
+        self._status_lbl.setText("Stopping scan cleanly...")
+
     def _on_scan_progress(self, msg: str, done: int, total: int) -> None:
+        if self._scan_controller and self._scan_controller.is_paused:
+            return
         self._status_lbl.setText(msg)
         self._update_op_timer_progress(done, total)
         if total > 0:
@@ -1776,11 +2330,25 @@ class MainWindow(QMainWindow):
             self._progress_bar.setValue(done)
 
     def _on_scan_finished(self, result: ScanResult) -> None:
+        self._scan_controller = None
+        self._worker = None
+        if getattr(result, "stopped", False):
+            elapsed_txt = self._finish_op_timer(stopped=True)
+            self._set_busy(False, scanning=False)
+            self._progress_bar.setRange(0, 100)
+            self._progress_bar.setValue(0)
+            self._status_lbl.setText(
+                f"Scan stopped after {elapsed_txt} — adjust folders or click Scan Input Folder."
+            )
+            self._log(f"Folder scan stopped by user after {elapsed_txt}.")
+            return
+
         self._scan_result = result
+        self._scan_dirty = False
         self._exiftool_version = result.exiftool_version
         self._progress_bar.setRange(0, 100)
         self._progress_bar.setValue(100)
-        scan_elapsed = self._finish_op_timer(stopped=False)
+        self._finish_op_timer(stopped=False)
 
         ext_items: list[tuple[str, str, bool]] = [
             (ext, f"{ext.upper()} ({count})", ext in COMMON_MEDIA_EXTENSIONS)
@@ -1910,7 +2478,12 @@ class MainWindow(QMainWindow):
             return
         self._start_plan(advance_to_preview=True)
 
-    def _start_plan(self, advance_to_preview: bool) -> None:
+    def _start_plan(
+        self,
+        advance_to_preview: bool = False,
+        advance_to_step: Optional[int] = None,
+        execute_after: bool = False,
+    ) -> None:
         if not self._scan_result:
             return
         config = self._build_config()
@@ -1918,6 +2491,8 @@ class MainWindow(QMainWindow):
             return
         self._save_settings()
         self._advance_after_plan = advance_to_preview
+        self._advance_target_step = advance_to_step if advance_to_step is not None else (2 if advance_to_preview else None)
+        self._pending_exec_after_plan = execute_after
 
         self._plan_controller = ExecutionController()
         self._set_busy(True, planning=True)
@@ -1942,7 +2517,7 @@ class MainWindow(QMainWindow):
             self._plan_controller.resume()
             self._resume_op_timer()
             self._plan_pause_btn.setText("Pause")
-            self._plan_pause_btn.setObjectName("")
+            self._plan_pause_btn.setObjectName("warning")
             self._status_lbl.setText("Resumed preview SHA-256 checks...")
         else:
             self._plan_controller.pause()
@@ -1972,8 +2547,11 @@ class MainWindow(QMainWindow):
     def _on_plan_finished(self, plan: list[SortPlanItem], cancelled: bool = False) -> None:
         elapsed_txt = self._finish_op_timer(stopped=cancelled)
         self._plan_controller = None
+        self._worker = None
         self._set_busy(False, planning=False)
         if cancelled:
+            self._advance_target_step = None
+            self._pending_exec_after_plan = False
             self._progress_bar.setRange(0, 100)
             self._progress_bar.setValue(0)
             self._status_lbl.setText(
@@ -1987,6 +2565,7 @@ class MainWindow(QMainWindow):
             if it.source_file.path in prev_included:
                 it.included = prev_included[it.source_file.path]
         self._plan = plan
+        self._plan_dirty = False
         self._progress_bar.setRange(0, 100)
         self._progress_bar.setValue(100)
         self._refresh_plan_summary_and_cards()
@@ -1997,7 +2576,18 @@ class MainWindow(QMainWindow):
         self._status_lbl.setText(f"Preview ready in {elapsed_txt}: {len(plan)} items ({pending} conflicts).")
         self._log(f"Built plan for {len(plan)} files in {elapsed_txt} ({pending} pending conflicts).")
 
-        if getattr(self, "_advance_after_plan", False):
+        if self._pending_exec_after_plan:
+            self._pending_exec_after_plan = False
+            self._advance_target_step = None
+            self._go_to_step(3)
+            self._start_execute()
+            return
+
+        target_step = self._advance_target_step
+        self._advance_target_step = None
+        if target_step is not None:
+            self._go_to_step(target_step)
+        elif getattr(self, "_advance_after_plan", False):
             self._go_to_step(2)
 
     def _set_preview_filter(self, mode_key: str) -> None:
@@ -2077,7 +2667,28 @@ class MainWindow(QMainWindow):
         total_input = len(self._scan_result.files) if self._scan_result else len(self._plan)
         transfer_cnt = counts["copy_move"] + counts["overwrite"] + counts["rename"]
         excluded_cnt = max(0, total_input - counts["included"]) + counts["skip_conflict"]
-        action_lbl = "Move" if self._move_radio.isChecked() else "Copy"
+        copy_cnt = sum(
+            1
+            for it in self._plan
+            if it.included
+            and it.action in ("copy", "overwrite", "rename")
+            and self.get_folder_mode(it.source_file.source_root or it.source_file.path.parent)
+            == OperationMode.COPY
+        )
+        move_cnt = sum(
+            1
+            for it in self._plan
+            if it.included
+            and it.action in ("move", "overwrite", "rename")
+            and self.get_folder_mode(it.source_file.source_root or it.source_file.path.parent)
+            == OperationMode.MOVE
+        )
+        if copy_cnt > 0 and move_cnt > 0:
+            action_lbl = f"Copy ({copy_cnt}) + Move ({move_cnt})"
+        elif move_cnt > 0 or self._move_radio.isChecked():
+            action_lbl = "Move"
+        else:
+            action_lbl = "Copy"
         if dated_list:
             span_txt = f"{min(dated_list).isoformat()}  →  {max(dated_list).isoformat()}"
         else:
@@ -2161,6 +2772,9 @@ class MainWindow(QMainWindow):
         return False
 
     def _start_execute(self) -> None:
+        if self._plan_dirty and self._scan_result is not None and self._worker is None:
+            self._start_plan(advance_to_step=3, execute_after=True)
+            return
         if not self._plan:
             return
         config = self._build_config()
@@ -2173,11 +2787,35 @@ class MainWindow(QMainWindow):
                 self._log("Execution cancelled during conflict review.")
                 return
 
-        if config.operation_mode == OperationMode.MOVE and not config.dry_run:
+        move_items = [
+            it
+            for it in self._plan
+            if it.included
+            and it.action in ("move", "overwrite", "rename")
+            and config.mode_for_root(it.source_file.source_root or config.input_dir)
+            == OperationMode.MOVE
+        ]
+        copy_items = [
+            it
+            for it in self._plan
+            if it.included
+            and it.action in ("copy", "overwrite", "rename")
+            and config.mode_for_root(it.source_file.source_root or config.input_dir)
+            == OperationMode.COPY
+        ]
+        if move_items and not config.dry_run:
+            move_msg = (
+                f"{len(move_items):,} file(s) will be MOVED out of their source folder(s)"
+                + (
+                    f" and {len(copy_items):,} file(s) will be COPIED safely.\n\nContinue?"
+                    if copy_items
+                    else ".\n\nContinue?"
+                )
+            )
             if not ask_confirm(
                 self,
                 "Confirm Move Operation",
-                "You selected MOVE mode — selected original files will be moved out of the Input folder.\n\nContinue?",
+                move_msg,
                 confirm_text="Yes, Move Files",
                 cancel_text="Cancel",
             ):
@@ -2227,7 +2865,7 @@ class MainWindow(QMainWindow):
             self._exec_controller.resume()
             self._resume_op_timer()
             self._pause_btn.setText("Pause")
-            self._pause_btn.setObjectName("")
+            self._pause_btn.setObjectName("warning")
             self._status_lbl.setText("Resumed file organization...")
             self._log("Resumed execution.")
         else:
@@ -2340,21 +2978,50 @@ class MainWindow(QMainWindow):
         ).exec()
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        running = self._worker is not None and self._worker.isRunning()
+        if running:
+            if self._scan_controller is not None:
+                task_name = "folder and metadata scan"
+            elif self._plan_controller is not None:
+                task_name = "preview build and SHA-256 check"
+            elif self._exec_controller is not None:
+                task_name = "file copy / move transfer"
+            else:
+                task_name = "background task"
+
+            proceed = ask_confirm(
+                self,
+                "Operation In Progress",
+                f"MomentSort is currently running a {task_name}.\n\n"
+                "Any completed hashes or transferred files remain safe on disk.\n"
+                "Stop the active task and exit MomentSort?",
+                confirm_text="Yes, Stop and Exit",
+                cancel_text="No, Keep Running",
+                destructive=True,
+            )
+            if not proceed:
+                event.ignore()
+                return
+
         if hasattr(self, "_inline_preview"):
             self._inline_preview.release_media()
+        if self._scan_controller is not None:
+            self._scan_controller.stop()
         if self._exec_controller is not None:
             self._exec_controller.stop()
         if self._plan_controller is not None:
             self._plan_controller.stop()
         if self._worker is not None and self._worker.isRunning():
-            self._worker.wait(1500)
+            self._worker.wait(10000)
         super().closeEvent(event)
 
     def _on_worker_error(self, err: str) -> None:
         self._finish_op_timer(stopped=True)
+        self._scan_controller = None
         self._exec_controller = None
         self._plan_controller = None
-        self._set_busy(False, executing=False, planning=False)
+        self._worker = None
+        self._set_busy(False, executing=False, planning=False, scanning=False)
         self._progress_bar.setRange(0, 100)
         self._progress_bar.setValue(0)
         self._status_lbl.setText("Error occurred.")

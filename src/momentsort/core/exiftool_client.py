@@ -15,7 +15,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from PIL import Image, UnidentifiedImageError
 
@@ -200,9 +200,9 @@ class ExifToolSession:
             "-j",
             "-G1",
             "-s",
+            "-fast",
             "-api",
             "QuickTimeUTC=1",
-            "-time:all",
             "-DateTimeOriginal",
             "-CreateDate",
             "-ModifyDate",
@@ -210,8 +210,10 @@ class ExifToolSession:
             "-CreationDate",
             "-TrackCreateDate",
             "-DateCreated",
+            "-DigitalCreationDate",
             "-DateUTC",
             "-CreationTime",
+            "-MetadataDate",
             "-GPSDateStamp",
             "-GPSDateTime",
             "-FileModifyDate",
@@ -358,6 +360,7 @@ def extract_dates_for_files(
     max_workers: Optional[int] = None,
     telemetry_out: Optional[dict[str, object]] = None,
     status_cb: Optional[Callable[[int, int, int, int, float], None]] = None,
+    controller: Optional[Any] = None,
 ) -> tuple[dict[Path, dict[str, datetime]], dict[Path, date], bool, Optional[str], Optional[str]]:
     """
     Extract date metadata and GPS dates for all paths using an adaptive multi-CPU pool.
@@ -393,6 +396,8 @@ def extract_dates_for_files(
                 with ExifToolSession(exe) as et:
                     version = et.get_version()
                     for idx in range(0, total, single_chunk):
+                        if controller is not None and not controller.wait_if_paused():
+                            return results, gps_dates, True, version, exe
                         chunk = paths[idx : idx + single_chunk]
                         batch_map, gps_map = et.read_metadata_batch(chunk)
                         for p in chunk:
@@ -419,7 +424,7 @@ def extract_dates_for_files(
 
         else:
             # Adaptive dynamic chunk queue across parallel persistent ExifTool workers
-            target_chunk = max(12, min(40, math.ceil(total / max(1, initial_workers * 3))))
+            target_chunk = max(16, min(64, math.ceil(total / max(1, initial_workers * 3))))
             chunk_q: queue.Queue[list[Path]] = queue.Queue()
             for idx in range(0, total, target_chunk):
                 chunk_q.put(paths[idx : idx + target_chunk])
@@ -465,6 +470,11 @@ def extract_dates_for_files(
                         if slot_id == 0:
                             version_holder[0] = et.get_version()
                         while True:
+                            if controller is not None and not controller.wait_if_paused():
+                                with cond:
+                                    stop_all = True
+                                    cond.notify_all()
+                                return
                             with cond:
                                 if stop_all:
                                     return
@@ -508,7 +518,8 @@ def extract_dates_for_files(
                 for fut in futures:
                     fut.result()
 
-            if not fatal_errors and len(results) == total:
+            stopped = controller is not None and controller.is_stopped
+            if not fatal_errors and (len(results) == total or stopped):
                 if telemetry_out is not None:
                     telemetry_out.update(
                         {

@@ -463,7 +463,7 @@ class _TimelineCanvas(QWidget):
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
-        self.setMinimumHeight(86)
+        self.setFixedHeight(74)
         self.setMouseTracking(True)
 
         self._min_date: Optional[date] = None
@@ -645,12 +645,15 @@ class TimelineRangeWidget(QFrame):
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.setObjectName("card")
+        from PySide6.QtWidgets import QSizePolicy
+
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self._all_dates: list[date] = []
         self._is_dark = False
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(14, 12, 14, 12)
-        root.setSpacing(8)
+        root.setContentsMargins(14, 10, 14, 10)
+        root.setSpacing(6)
 
         hdr = QHBoxLayout()
         title = QLabel("Date Range Filter")

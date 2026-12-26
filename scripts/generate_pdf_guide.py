@@ -114,12 +114,12 @@ def generate_pdf_guide(repo_root: Path) -> Path:
 
       <h2>2. Step-by-Step Workflow</h2>
 
-      <h3>1. Multiple Input Folders &amp; Output Layout</h3>
+      <h3>1. Source Input Folders, Per-Folder Copy/Move &amp; Output Archive</h3>
       <ul>
-        <li><b>Multi-Folder Input (+ Add Folder):</b> Add one or multiple source folders (each scanned recursively across nested subfolders). Overlapping nested folders are automatically deduplicated.</li>
-        <li><b>Output Merge &amp; Cached Hash Metadata:</b> Existing files in Output and all active inputs are verified against previous run snapshots (<code>.momentsort_logs/momentsort_index_*.json</code>) plus 64 KB edge-fingerprints and SHA-256 hashes — detecting identical duplicates even across separate input drives or filenames.</li>
-        <li><b>Copy vs. Move:</b> <i>Copy</i> keeps originals untouched with full metadata intact. <i>Move</i> performs instant O(1) atomic moves on the same drive or storage-tuned parallel transfers across drives.</li>
-        <li><b>Test Mode (Dry Run):</b> Simulates the entire run cleanly without creating folders or writing files.</li>
+        <li><b>Unified Multi-Folder Input (+ Add / Browse Folder):</b> Add one or multiple folders across different drives together. Each folder card displays its name, drive badge, clean breadcrumb path, and independent <b>Copy</b> (emerald) or <b>Move</b> (amber) toggle pills — plus bulk <b>Copy All (Safe)</b>, <b>Move All</b>, <b>Clear List</b>, and <b>Reset Defaults</b> controls.</li>
+        <li><b>Separate Output Archive Folder:</b> Pick a dedicated destination folder that safely merges with existing Year/Month folders without overwriting identical media.</li>
+        <li><b>Fast Edge + Compact Cached SHA-256 Check:</b> Existing files in Output and all active inputs are verified against compact history snapshots stored in <code>&lt;Output&gt;/.momentsort_logs/momentsort_index_*.json</code> using 64 KB edge digests before full SHA-256 checks, skipping unneeded hashes on distinct files cleanly.</li>
+        <li><b>Copy vs. Move &amp; Test Mode:</b> <i>Copy</i> leaves originals untouched; <i>Move</i> transfers atomically (`O(1)`) on the same drive or via storage-tuned streams across drives. <b>Test Mode</b> simulates the whole workflow cleanly with zero disk writes.</li>
       </ul>
 
       <h3>Controlling Folder Names (Examples)</h3>
@@ -147,11 +147,12 @@ def generate_pdf_guide(repo_root: Path) -> Path:
         Pause or cancel preview building anytime, inspect photos or play videos directly inside the app, and review exact duplicates or conflicts cleanly.
       </p>
 
-      <h3>4. Organize Rules, Pause/Stop &amp; Graphical Summary</h3>
+      <h3>4. Organize Rules, Pause/Stop, Exit Guard &amp; Graphical Summary</h3>
       <div class="callout">
         Choose stacked cards for different-content same-name conflicts (Compare Side-by-Side, Overwrite, Skip, Keep Both)
         and identical SHA-256 duplicates (Auto-Skip, Skip &amp; Delete Input Duplicate, Send to Review, Overwrite).
-        MomentSort creates folders just-in-time (zero empty folders on Pause or Stop) and finishes with a modern interactive graphical summary.
+        MomentSort creates folders just-in-time (zero empty folders), provides consistent Pause/Stop controls during Scan, Preview,
+        and Sort, prompts before closing while an operation is active, and finishes with an interactive graphical summary.
       </div>
     </body>
     </html>

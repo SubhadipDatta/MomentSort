@@ -109,6 +109,7 @@ class ScanResult:
     cpu_count: int = 1
     hardware_summary: str = ""
     input_dirs: list[Path] = field(default_factory=list)
+    stopped: bool = False
 
 
 @dataclass
@@ -173,6 +174,7 @@ class SortConfig:
     dry_run: bool = False
     preserve_timestamps: bool = True
     input_dirs: list[Path] = field(default_factory=list)
+    input_modes: dict[str, OperationMode] = field(default_factory=dict)
 
     @property
     def effective_input_dirs(self) -> list[Path]:
@@ -185,6 +187,20 @@ class SortConfig:
                 seen.add(key)
                 out.append(d)
         return out
+
+    def mode_for_root(self, source_root: Optional[Path]) -> OperationMode:
+        """Return Copy vs Move mode configured for `source_root`, falling back to `operation_mode`."""
+        if not self.input_modes or source_root is None:
+            return self.operation_mode
+        import os
+
+        for raw_key in (
+            os.path.normcase(os.path.abspath(str(source_root))),
+            str(source_root),
+        ):
+            if raw_key in self.input_modes:
+                return self.input_modes[raw_key]
+        return self.operation_mode
 
 
 @dataclass

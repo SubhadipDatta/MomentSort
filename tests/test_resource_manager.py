@@ -373,3 +373,141 @@ def test_multi_input_directories_dedupe_and_cached_output_check(tmp_path: Path):
     ctrl.stop()
     cancelled_plan = build_sort_plan(scan2.files, cfg, resource_manager=mgr, controller=ctrl)
     assert cancelled_plan == []
+
+    # Mixed Copy (in1) + Move (in2) per folder AND Scan Stop controller
+    ctrl_scan = ExecutionController()
+    ctrl_scan.stop()
+    stopped_scan = scan_input_folder([in1, in2], output_dir=out_dir, controller=ctrl_scan, resource_manager=mgr)
+    assert stopped_scan.stopped is True
+
+    in_keep = tmp_path / "src_copy"
+    in_move = tmp_path / "src_move"
+    out_mixed = tmp_path / "out_mixed"
+    in_keep.mkdir()
+    in_move.mkdir()
+    out_mixed.mkdir()
+    keep_file = in_keep / "IMG_20250801_100000.jpg"
+    move_file = in_move / "IMG_20250802_110000.jpg"
+    keep_file.write_bytes(b"KEEP-SOURCE-BYTES")
+    move_file.write_bytes(b"MOVE-SOURCE-BYTES")
+
+    import os
+
+    from momentsort.core.models import OperationMode
+
+    scan_mix = scan_input_folder([in_keep, in_move], output_dir=out_mixed, resource_manager=mgr)
+    cfg_mix = SortConfig(
+        input_dir=in_keep,
+        input_dirs=[in_keep, in_move],
+        input_modes={
+            os.path.normcase(os.path.abspath(str(in_keep))): OperationMode.COPY,
+            os.path.normcase(os.path.abspath(str(in_move))): OperationMode.MOVE,
+        },
+        output_dir=out_mixed,
+        included_extensions=["jpg"],
+    )
+    plan_mix = build_sort_plan(scan_mix.files, cfg_mix, resource_manager=mgr)
+    act_mix = {it.source_file.path: it.action for it in plan_mix}
+    assert act_mix[keep_file] == "copy"
+    assert act_mix[move_file] == "move"
+
+    sum_mix = execute_sort_plan(plan_mix, cfg_mix, resource_manager=mgr)
+    assert sum_mix.copied == 1
+    assert sum_mix.moved == 1
+    assert keep_file.exists() is True
+    assert move_file.exists() is False
+
+
+def test_compact_edge_digest_and_legacy_oversized_index_rescue(tmp_path: Path, monkeypatch):
+    import os
+
+    from momentsort.core import planner
+    from momentsort.core.hash_index import _stream_rescue_legacy_json, load_latest_hash_index, lookup_cached_hashes
+
+    in_dir = tmp_path / "in"
+    out_dir = tmp_path / "out"
+    logs_dir = out_dir / ".momentsort_logs"
+    in_dir.mkdir()
+    logs_dir.mkdir(parents=True)
+
+    # Create two large-enough same-size files with DIFFERENT head bytes under default DECISION_QUEUE
+    a = in_dir / "IMG_20250901_100000.jpg"
+    b = in_dir / "IMG_20250901_100001.jpg"
+    a.write_bytes(b"A" * 200000)
+    b.write_bytes(b"B" * 200000)
+    assert len(planner.quick_edge_fingerprint(a)) == 32
+
+    sha_calls = 0
+    orig_sha = planner.compute_sha256
+
+    def _counting_sha(p: Path, chunk_size: int = 8 * 1024 * 1024) -> str:
+        nonlocal sha_calls
+        sha_calls += 1
+        return orig_sha(p, chunk_size=chunk_size)
+
+    monkeypatch.setattr(planner, "compute_sha256", _counting_sha)
+    mgr = AdaptiveResourceManager(mode=PerformanceMode.AUTO_TURBO)
+    res = scan_input_folder(in_dir, out_dir, resource_manager=mgr)
+    cfg = SortConfig(input_dir=in_dir, output_dir=out_dir, included_extensions=["jpg"])
+    plan = planner.build_sort_plan(res.files, cfg, resource_manager=mgr)
+    assert len(plan) == 2
+    assert sha_calls == 0  # Distinct edge digests skipped full SHA-256 cleanly!
+
+    idx_files = list(logs_dir.glob("momentsort_index_*.json"))
+    assert len(idx_files) == 1
+    assert idx_files[0].stat().st_size < 4096
+
+    # Verify legacy indented index streaming rescues sha256 while dropping bloated edge_hex blobs
+    idx_files[0].unlink()
+    legacy = logs_dir / "momentsort_index_20261226_175045.json"
+    st_a = a.stat()
+    fake_sha = "f" * 64
+    norm_in = os.path.normcase(os.path.abspath(str(in_dir))).replace("\\", "\\\\")
+    legacy.write_text(
+        '{\n'
+        '  "version": 1,\n'
+        '  "roots": {\n'
+        f'    "{norm_in}": {{\n'
+        f'      "{a.name}": {{\n'
+        f'        "size": {st_a.st_size},\n'
+        f'        "mtime_ns": {st_a.st_mtime_ns},\n'
+        f'        "sha256": "{fake_sha}",\n'
+        f'        "edge_hex": "{"ab" * 131072}"\n'
+        '      }\n'
+        '    }\n'
+        '  }\n'
+        '}\n',
+        encoding="utf-8",
+    )
+    rescued = _stream_rescue_legacy_json(legacy)
+    _edge, got_sha = lookup_cached_hashes(rescued, in_dir, a)
+    assert got_sha == fake_sha
+    assert _edge is None
+    # Also verify load_latest_hash_index rejects >64-char legacy edge_hex blobs cleanly
+    loaded = load_latest_hash_index(out_dir)
+    e2, s2 = lookup_cached_hashes(loaded, in_dir, a)
+    assert e2 is None and s2 == fake_sha
+
+    # Verify rescued output sha256 (with edge_hex="") still detects matching incoming copy
+    out_existing = out_dir / "2025" / "September" / "existing_copy.jpg"
+    out_existing.parent.mkdir(parents=True, exist_ok=True)
+    payload_dup = b"DUP-PAYLOAD-" + b"Z" * 180000
+    out_existing.write_bytes(payload_dup)
+    in_dup = in_dir / "brand_new_name.jpg"
+    in_dup.write_bytes(payload_dup)
+
+    import hashlib
+
+    real_out_sha = hashlib.sha256(payload_dup).hexdigest()
+    from momentsort.core.hash_index import save_timestamped_hash_index, update_hash_entry
+
+    idx_only_sha = load_latest_hash_index(out_dir)
+    idx_only_sha.roots.clear()
+    update_hash_entry(idx_only_sha, out_dir, out_existing, sha256=real_out_sha, edge_bytes=None)
+    save_timestamped_hash_index(out_dir, idx_only_sha)
+    res_dup = scan_input_folder([in_dir], output_dir=out_dir, resource_manager=mgr)
+    plan_dup = planner.build_sort_plan(
+        [sf for sf in res_dup.files if sf.path == in_dup], cfg, resource_manager=mgr
+    )
+    assert len(plan_dup) == 1
+    assert plan_dup[0].action == "skip_identical"

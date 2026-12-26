@@ -190,13 +190,23 @@ class ConflictReviewDialog(QDialog):
 
         src = item.source_file
         date_str = item.resolved_date.strftime("%Y-%m-%d %H:%M:%S") if item.resolved_date else "Unknown"
+        src_sha_disp = (
+            f"{item.source_sha256[:16]}..."
+            if len(item.source_sha256) >= 32 and " " not in item.source_sha256
+            else (item.source_sha256 or "Size differs (hash skipped)")
+        )
+        dst_sha_disp = (
+            f"{item.dest_sha256[:16]}..."
+            if len(item.dest_sha256) >= 32 and " " not in item.dest_sha256
+            else (item.dest_sha256 or "Size differs (hash skipped)")
+        )
         self._src_info.setText(
             f"<b>Name:</b> {src.path.name}<br>"
             f"<b>Path:</b> {src.path}<br>"
             f"<b>Size:</b> {_human_size(item.source_size)} | "
             f"<b>Modified:</b> {item.source_mtime:%Y-%m-%d %H:%M:%S}<br>"
             f"<b>Sorted Date:</b> {date_str} ({item.date_source})<br>"
-            f"<b>SHA-256:</b> <code>{item.source_sha256[:16]}...</code>"
+            f"<b>SHA-256:</b> <code>{src_sha_disp}</code>"
         )
 
         self._dst_info.setText(
@@ -204,7 +214,7 @@ class ConflictReviewDialog(QDialog):
             f"<b>Path:</b> {item.dest_path}<br>"
             f"<b>Size:</b> {_human_size(item.dest_size)} | "
             f"<b>Modified:</b> {item.dest_mtime:%Y-%m-%d %H:%M:%S}<br>"
-            f"<b>SHA-256:</b> <code>{item.dest_sha256[:16]}...</code>"
+            f"<b>SHA-256:</b> <code>{dst_sha_disp}</code>"
         )
 
         self._update_choice_visuals(item.decision)

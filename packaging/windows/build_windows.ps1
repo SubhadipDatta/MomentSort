@@ -52,9 +52,9 @@ if (Test-Path (Join-Path $RepoRoot "assets")) {
     $AddDataArgs += "--add-data"
     $AddDataArgs += "assets;assets"
 }
-if (Test-Path (Join-Path $RepoRoot "docs")) {
+if (Test-Path (Join-Path $RepoRoot "docs\MomentSort_User_Guide.pdf")) {
     $AddDataArgs += "--add-data"
-    $AddDataArgs += "docs;docs"
+    $AddDataArgs += "docs\MomentSort_User_Guide.pdf;docs"
 }
 if (Test-Path (Join-Path $RepoRoot "vendor\exiftool\exiftool.exe")) {
     $AddDataArgs += "--add-data"

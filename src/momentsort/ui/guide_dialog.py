@@ -21,9 +21,9 @@ from PySide6.QtWidgets import (
 
 _SLIDES = [
     (
-        "1. Pick One or Multiple Input Folders",
-        "Add one or multiple unsorted folders (plus their nested subfolders) alongside your Output archive (default: 2026/06-June). "
-        "Test Mode simulates everything safely without modifying any files.",
+        "1. Multi-Folder Input, Per-Folder Copy/Move & Output Archive",
+        "Add multiple folders across drives with Copy (safe) or Move toggled per folder, pick your separate Output Archive "
+        "(default: 2026/06-June), simulate in Test Mode, or Reset Defaults anytime.",
     ),
     (
         "2. Smart Camera Dates, Dynamic Filters & Calendar Range",
@@ -31,14 +31,14 @@ _SLIDES = [
         "Open the Calendar Picker to click or type exact Start & End dates, drag the timeline, and toggle formats or detected junk.",
     ),
     (
-        "3. Card Preview & Built-in Video Player",
-        "Browse clean media cards instead of spreadsheets. Check or uncheck individual files, filter by Photos or Videos, "
-        "and watch videos or inspect photos right inside the app.",
+        "3. Card Preview, Built-in Video Player & Fast Duplicate Guard",
+        "Browse clean media cards instead of spreadsheets, watch videos inside the app, and spot identical copies rapidly using "
+        "64 KB edge digests plus compact cached SHA-256 history in .momentsort_logs.",
     ),
     (
-        "4. Conflict Compare & Graphical Summary",
-        "Existing identical files auto-skip via SHA-256 while different files with the same name open side-by-side "
-        "with video playback. Review interactive summary charts before running.",
+        "4. Safe Conflict Compare, Pause/Stop & Graphical Summary",
+        "Different files with matching filenames open side-by-side with video playback. Enjoy storage-aware drive speeds, zero empty "
+        "folders on Pause/Stop, an exit guard while busy, and an interactive graphical summary.",
     ),
 ]
 

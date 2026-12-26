@@ -15,8 +15,8 @@ class _InteractiveDonutCanvas(QWidget):
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
-        self.setMinimumSize(164, 164)
-        self.setMaximumHeight(170)
+        self.setMinimumSize(136, 136)
+        self.setMaximumHeight(144)
         self.setMouseTracking(True)
         self._slices: list[tuple[str, int, QColor]] = []
         self._center_title = "0"
@@ -173,10 +173,13 @@ class OrganizeSummaryDashboard(QFrame):
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.setObjectName("card")
+        from PySide6.QtWidgets import QSizePolicy
+
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(18, 16, 18, 16)
-        root.setSpacing(12)
+        root.setContentsMargins(16, 12, 16, 12)
+        root.setSpacing(8)
 
         hdr = QHBoxLayout()
         title = QLabel("Graphical Summary")
@@ -242,13 +245,17 @@ class OrganizeSummaryDashboard(QFrame):
 
     def _make_kpi(self, title: str, initial: str, color_hex: str) -> tuple[QFrame, QLabel]:
         box = QFrame()
-        box.setStyleSheet("border: 1px solid rgba(128,140,134,0.22); border-radius: 10px; padding: 6px;")
+        box.setObjectName("kpiTile")
+        box.setStyleSheet(
+            "QFrame#kpiTile { border: 1px solid rgba(128,140,134,0.22); border-radius: 10px; padding: 4px; }"
+            "QFrame#kpiTile QLabel { border: none; padding: 0px; background: transparent; }"
+        )
         lay = QVBoxLayout(box)
         lay.setContentsMargins(8, 4, 8, 4)
         lay.setSpacing(1)
         val = QLabel(initial)
         col = f" color: {color_hex};" if color_hex else ""
-        val.setStyleSheet(f"font-size: 20px; font-weight: 700;{col}")
+        val.setStyleSheet(f"font-size: 18px; font-weight: 700;{col}")
         lbl = QLabel(title)
         lbl.setObjectName("subheading")
         lay.addWidget(val)

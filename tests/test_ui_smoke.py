@@ -116,13 +116,32 @@ def test_momentsort_ui_workflow_dynamic_junk_and_tour(tmp_path: Path):
     out_dir = tmp_path / "out"
     extra_in = tmp_path / "extra_card"
     extra_in.mkdir()
+    win._extra_input_dirs.clear()
+    win._input_modes.clear()
+    win._refresh_extra_inputs_ui()
     win._input_edit.setText(str(tmp_path))
     win.add_input_dir(extra_in)
     assert win._collect_input_dirs() == [tmp_path, extra_in]
     assert win._extra_inputs_wrap.isHidden() is False
+    from momentsort.core.models import OperationMode
+
+    win.set_folder_mode(extra_in, OperationMode.MOVE)
+    assert win.get_folder_mode(tmp_path) == OperationMode.COPY
+    assert win.get_folder_mode(extra_in) == OperationMode.MOVE
+    assert win._mixed_mode_badge.isHidden() is False
+    win._on_global_mode_changed(OperationMode.COPY)
+    assert win.get_folder_mode(extra_in) == OperationMode.COPY
+    assert win._mixed_mode_badge.isHidden() is True
     win.remove_input_dir(extra_in)
     assert win._collect_input_dirs() == [tmp_path]
+    assert win._extra_inputs_wrap.isHidden() is False
+    win._output_edit.setText(str(out_dir))
+    assert "IMG_001.jpg" in win._template_preview_lbl.text()
+    win._reset_page1_defaults()
+    assert win._collect_input_dirs() == []
+    assert win._output_edit.text() == ""
     assert win._extra_inputs_wrap.isHidden() is True
+    win._input_edit.setText(str(tmp_path))
     win._output_edit.setText(str(out_dir))
     win._on_scan_finished(scan_res)
 
@@ -195,11 +214,20 @@ def test_momentsort_ui_workflow_dynamic_junk_and_tour(tmp_path: Path):
     plan = build_sort_plan([sf_img], cfg)
     win._on_plan_finished(plan)
     assert win._plan_model.rowCount() == 1
+    assert win._scan_pause_btn.isHidden() is True
+    assert win._scan_stop_btn.isHidden() is True
     assert win._pause_btn.isHidden() is True
     assert win._stop_btn.isHidden() is True
     assert win._plan_pause_btn.isHidden() is True
     assert win._plan_cancel_btn.isHidden() is True
     assert "Keep and" not in win._exact_btns[ExactMatchPolicy.DELETE_SOURCE_DUPLICATE].text()
+    win._on_global_mode_changed(OperationMode.MOVE)
+    assert win._plan[0].action == "move"
+    win._on_global_mode_changed(OperationMode.COPY)
+    assert win._plan[0].action == "copy"
+    win._template_edit.setText("{YYYY}/{MMMM}")
+    assert win._plan_dirty is True
+    win._plan_dirty = False
     win._on_plan_finished([], cancelled=True)
     assert win._plan_model.rowCount() == 1
     win._plan_model.toggle_row(0)
@@ -228,4 +256,35 @@ def test_momentsort_ui_workflow_dynamic_junk_and_tour(tmp_path: Path):
     assert dlg._btn_overwrite.text().startswith("✓")
     assert "File Modified (0)" in win._filter_pills["modified"].text()
     dlg.reject()
+
+    # Verify consistent Pause (#warning) & Stop (#danger) styling + close guard when worker active
+    win._set_busy(True, scanning=True)
+    assert win._scan_pause_btn.objectName() == "warning"
+    assert win._scan_stop_btn.objectName() == "danger"
+    win._set_busy(False)
+
+    from PySide6.QtGui import QCloseEvent
+
+    class _FakeRunningWorker:
+        def isRunning(self) -> bool:
+            return True
+
+        def wait(self, _ms: int = 0) -> bool:
+            return True
+
+    import momentsort.ui.main_window as mw_mod
+
+    orig_confirm = mw_mod.ask_confirm
+    prompts: list[str] = []
+    mw_mod.ask_confirm = lambda _p, title, *_a, **_kw: (prompts.append(title) or False)
+    try:
+        win._worker = _FakeRunningWorker()  # type: ignore[assignment]
+        ev = QCloseEvent()
+        win.closeEvent(ev)
+        assert ev.isAccepted() is False
+        assert prompts == ["Operation In Progress"]
+    finally:
+        win._worker = None
+        mw_mod.ask_confirm = orig_confirm
+
     win.close()

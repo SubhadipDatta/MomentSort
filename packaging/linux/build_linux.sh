@@ -37,7 +37,7 @@ fi
   --exclude-module PySide6.QtWebEngineCore \
   --exclude-module PySide6.QtWebEngineWidgets \
   --add-data "assets:assets" \
-  --add-data "docs:docs" \
+  --add-data "docs/MomentSort_User_Guide.pdf:docs" \
   --add-data "vendor/exiftool:vendor/exiftool" \
   src/momentsort/__main__.py
 

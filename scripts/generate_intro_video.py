@@ -32,6 +32,11 @@ ASSETS_DIR = REPO_ROOT / "assets"
 DOCS_ASSETS = REPO_ROOT / "docs" / "assets"
 SCRATCH = Path(r"C:\Users\subha\.gemini\antigravity\brain\26b04153-010d-4927-9420-858b379544cd\scratch")
 VID_ASSETS = SCRATCH / "vid_assets"
+PYDEPS_DIR = SCRATCH / "pydeps"
+if PYDEPS_DIR.is_dir() and str(PYDEPS_DIR) not in sys.path:
+    sys.path.insert(0, str(PYDEPS_DIR))
+if str(REPO_ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "src"))
 
 VOICE = "en-US-AvaMultilingualNeural"
 WIDTH = 1920
@@ -67,42 +72,42 @@ CHAPTERS = [
     {
         "id": "ch2_multi_folder_brain",
         "narration": (
-            "With version zero point five point four, you can add as many input folders as you want at once — "
-            "and MomentSort scans every subfolder smoothly using your computer's free power. "
-            "Instead of trusting when a file was copied, it reads the real moment captured inside your camera or video, "
-            "only falling back to the filename when needed, so your timeline stays truly yours."
+            "In version zero point five point four, you can add as many source folders as you want at once — "
+            "choosing copy or move independently for each folder, with a dedicated output archive below. "
+            "Instead of trusting when a file was transferred, MomentSort reads the true camera shutter moment inside your photos and videos, "
+            "falling back cleanly only when needed."
         ),
     },
     {
         "id": "ch3_filter_calendar",
         "narration": (
-            "Before moving anything, MomentSort gives you effortless visual control. "
-            "Choose photo or video formats with a tap, clear away screenshots and dot-trush clutter that only appear when detected, "
-            "and pick exact trip dates using a familiar hotel-booking calendar — simply click your start and end days, or type them right in."
+            "Before touching any files, MomentSort gives you effortless visual control. "
+            "Toggle photo or video formats with a click, clear away detected screenshots and trash clutter, "
+            "and pick exact trip dates using a familiar hotel-style calendar — click your start and end days, or type them right in."
         ),
     },
     {
         "id": "ch4_preview_twins",
         "narration": (
-            "Next, browse your memories as rich preview cards, and even watch videos right inside the app. "
-            "MomentSort remembers your previous runs and compares digital fingerprints across every input folder and your output archive. "
-            "Identical copies are spotted automatically so you never waste space, while different photos with the same name open side-by-side for you to choose."
+            "Next, browse your memories as rich preview cards and play video clips right inside the app. "
+            "MomentSort uses fast sixty-four kilobyte edge checks and a compact history cache to verify exact SHA two fifty-six duplicates across every folder and output archive. "
+            "Exact matches auto-skip safely, while same-name conflicts open side-by-side so you stay in complete control."
         ),
     },
     {
         "id": "ch5_fast_summary",
         "narration": (
-            "When you click start, MomentSort adapts to your storage speed — whether a fast internal drive, an SD card, or an external disk. "
-            "Folders are created only when a photo arrives, so pausing or stopping mid-run never leaves empty folders behind. "
-            "At the end, a clean visual summary shows every memory safely sorted."
+            "When you click start, speed adapts automatically to SSDs, hard drives, and memory cards — "
+            "creating folders only as files arrive, so pausing or stopping mid-run never leaves empty directories behind. "
+            "Even closing mid-task protects your progress, and a clean graphical summary shows every memory safely sorted."
         ),
     },
     {
         "id": "ch6_global_creators",
         "narration": (
-            "Best of all, everything comes ready to run inside one simple installer for Windows, Mac, and Linux, "
-            "including sixty-four-bit and ARM processors — with no extra tools required. "
-            "MomentSort is a free, open-source project crafted by Subhodip Dutta and Antigravity. "
+            "Best of all, everything is bundled cleanly inside one simple installer for Windows, Mac, and Linux, "
+            "across both sixty-four-bit and ARM processors — with no extra setup needed. "
+            "MomentSort is a free, open-source project built by Subhadip Datta and Antigravity. "
             "Download it on GitHub and keep every moment in its right place."
         ),
     },
@@ -204,6 +209,130 @@ def _synthesize_ambient_bed(wav_path: Path, duration_sec: float, sr: int = 48000
             wf.writeframes(bytes(buf))
 
 
+def _capture_latest_ui_assets(app: QApplication) -> None:
+    """Capture fresh high-resolution UI frames directly from live v0.5.4 widgets."""
+    from datetime import date, datetime, timedelta
+    from PIL import Image, ImageDraw
+    from momentsort.core.models import (
+        DateTier,
+        OperationMode,
+        ScanResult,
+        ScannedFile,
+        SortConfig,
+    )
+    from momentsort.core.planner import build_sort_plan
+    from momentsort.core.scanner import compute_tier_summaries
+    from momentsort.ui.main_window import MainWindow
+    from momentsort.ui.widgets.timeline_bar import DateRangeCalendarDialog
+
+    VID_ASSETS.mkdir(parents=True, exist_ok=True)
+    sample_dir = SCRATCH / "_vid_sample_media"
+    sample_dir.mkdir(parents=True, exist_ok=True)
+    out_sample = sample_dir / "ArchiveOut"
+    out_sample.mkdir(parents=True, exist_ok=True)
+
+    # Create 28 crisp unique sample photos for realistic preview cards
+    pal = [(31, 122, 92), (180, 83, 9), (45, 95, 138), (94, 125, 108)]
+    sfs: list[ScannedFile] = []
+    base_dt = datetime(2024, 3, 15, 10, 30, 0)
+    for idx in range(28):
+        p = sample_dir / f"IMG_2025_{idx + 1:03d}.jpg"
+        im = Image.new("RGB", (640, 420), pal[idx % len(pal)])
+        dr = ImageDraw.Draw(im)
+        cx, cy = 140 + (idx * 13) % 240, 60 + (idx * 9) % 120
+        dr.ellipse([cx, cy, cx + 220, cy + 200], fill=(235, 245, 240))
+        dr.rectangle([40, 340, 120 + idx * 14, 380], fill=(255, 210, 140))
+        im.save(p)
+        dt = base_dt + timedelta(days=idx * 24)
+        sfs.append(
+            ScannedFile(
+                path=p,
+                relative_path=Path(p.name),
+                extension="jpg",
+                size_bytes=p.stat().st_size,
+                mtime=dt,
+                metadata_dates={"ExifIFD:DateTimeOriginal": dt},
+                filename_date=dt,
+                best_tier=DateTier.CAMERA_TAKEN,
+                best_date=dt,
+                best_source="Date Taken (Camera EXIF)",
+            )
+        )
+
+    win = MainWindow()
+    win.resize(1380, 920)
+    win.clear_input_dirs()
+    f1 = Path(r"D:\PhotosnVideos\STORY OF MY LIFE")
+    f2 = Path(r"E:\MyData\needtosort")
+    f3 = Path(r"C:\Users\subha\Pictures\MegaPhotos")
+    f4 = Path(r"D:\PhotosnVideos\Pictures\Me&Love")
+    for f in (f1, f2, f3, f4):
+        win.add_input_dir(f)
+    win.set_folder_mode(f1, OperationMode.COPY)
+    win.set_folder_mode(f2, OperationMode.MOVE)
+    win.set_folder_mode(f3, OperationMode.COPY)
+    win.set_folder_mode(f4, OperationMode.MOVE)
+    win._output_edit.setText(r"E:\MyData\STORY OF MY LIFE")
+    win._apply_theme("offwhite")
+    win.show()
+    app.processEvents()
+    app.processEvents()
+    win.grab().save(str(VID_ASSETS / "ui_v054_step1.png"))
+
+    sr = ScanResult(
+        input_dir=sample_dir,
+        total_files_seen=len(sfs),
+        ignored_files=[],
+        extension_counts={"jpg": len(sfs)},
+        discovered_tags=[],
+        tier_summaries=compute_tier_summaries(sfs),
+        files=sfs,
+        exiftool_available=True,
+        exiftool_version="13.71",
+    )
+    win.clear_input_dirs()
+    win.add_input_dir(sample_dir)
+    win._output_edit.setText(str(out_sample))
+    win._on_scan_finished(sr)
+    app.processEvents()
+    app.processEvents()
+    win.grab().save(str(VID_ASSETS / "ui_step2.png"))
+
+    # Capture dark Hotel Calendar popup
+    win._apply_theme("dark")
+    cal = DateRangeCalendarDialog(
+        min_date=date(2024, 3, 15),
+        max_date=date(2025, 12, 31),
+        cur_from=date(2024, 6, 1),
+        cur_to=date(2025, 9, 15),
+        all_dates=[sf.best_date.date() for sf in sfs if sf.best_date],
+        is_dark=True,
+        parent=win,
+    )
+    cal.show()
+    app.processEvents()
+    app.processEvents()
+    cal.grab().save(str(VID_ASSETS / "v054_calendar_dark.png"))
+    cal.close()
+
+    # Step 3 Preview (offwhite) & Step 4 Graphical Summary (dark)
+    win._apply_theme("offwhite")
+    plan = build_sort_plan(sfs, SortConfig(input_dir=sample_dir, output_dir=out_sample, included_extensions=["jpg"]))
+    win._on_plan_finished(plan)
+    win._go_to_step(2)
+    app.processEvents()
+    app.processEvents()
+    win.grab().save(str(VID_ASSETS / "ui_step3.png"))
+
+    win._apply_theme("dark")
+    win._go_to_step(3)
+    app.processEvents()
+    app.processEvents()
+    win.grab().save(str(VID_ASSETS / "ui_step4_dark.png"))
+    win.hide()
+    app.processEvents()
+
+
 class Animator:
     def __init__(self) -> None:
         self.svg = QSvgRenderer(str(ASSETS_DIR / "logo.svg"))
@@ -211,8 +340,7 @@ class Animator:
         self.ui_step2 = QPixmap(str(VID_ASSETS / "ui_step2.png"))
         self.ui_step3 = QPixmap(str(VID_ASSETS / "ui_step3.png"))
         self.ui_step4 = QPixmap(str(VID_ASSETS / "ui_step4_dark.png"))
-        self.cal_dark = QPixmap(str(SCRATCH / "v053_calendar_dark.png"))
-        self.alert_off = QPixmap(str(SCRATCH / "v053_alert_offwhite.png"))
+        self.cal_dark = QPixmap(str(VID_ASSETS / "v054_calendar_dark.png"))
 
     def draw_canvas(self, p: QPainter, t_global: float) -> None:
         grad = QLinearGradient(0, 0, 0, HEIGHT)
@@ -674,33 +802,48 @@ def main() -> None:
     ffmpeg = _find_tool("ffmpeg")
     ffprobe = _find_tool("ffprobe")
 
+    app = QApplication.instance() or QApplication(sys.argv)
+    _capture_latest_ui_assets(app)
+
     DOCS_ASSETS.mkdir(parents=True, exist_ok=True)
-    audio_dir = SCRATCH / "vid_audio_v054"
+    audio_dir = SCRATCH / "vid_audio_v054_clean"
     audio_dir.mkdir(parents=True, exist_ok=True)
 
     print("Synthesizing natural AvaMultilingualNeural narration...")
     asyncio.run(_generate_voice_tracks(audio_dir))
 
-    pad_sec = 0.55
+    frame_counts: list[int] = []
     durations: list[float] = []
     wavs: list[Path] = []
-    for ch in CHAPTERS:
+    for ch_i, ch in enumerate(CHAPTERS):
         mp3 = audio_dir / f"{ch['id']}.mp3"
         raw_d = _probe_dur(ffprobe, mp3)
-        dur = raw_d + pad_sec
-        durations.append(dur)
+        pad_sec = 1.40 if ch_i == len(CHAPTERS) - 1 else 0.55
+        # Lock each chapter to an exact integer frame count @ FPS so audio & video never drift!
+        nf = max(1, int(round((raw_d + pad_sec) * FPS)))
+        exact_dur = nf / FPS
+        frame_counts.append(nf)
+        durations.append(exact_dur)
+
         wav = audio_dir / f"{ch['id']}.wav"
+        fade_out_st = max(0.0, raw_d - 0.08)
+        af = (
+            f"afade=t=in:st=0:d=0.03,"
+            f"afade=t=out:st={fade_out_st:.3f}:d=0.08,"
+            f"apad,atrim=0:{exact_dur:.6f}"
+        )
         subprocess.run(
-            [ffmpeg, "-y", "-i", str(mp3), "-af", f"apad=pad_dur={pad_sec:.3f}", "-ar", "48000", "-ac", "2", str(wav)],
+            [ffmpeg, "-y", "-i", str(mp3), "-af", af, "-ar", "48000", "-ac", "2", str(wav)],
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
         wavs.append(wav)
-        print(f"  {ch['id']}: {dur:.2f}s (voice {raw_d:.2f}s)")
+        print(f"  {ch['id']}: {exact_dur:.3f}s ({nf} frames, voice {raw_d:.2f}s)")
 
-    total_dur = sum(durations)
-    print(f"Total duration: {total_dur:.2f}s ({total_dur / 60:.2f} min)")
+    total_frames = sum(frame_counts)
+    total_dur = total_frames / FPS
+    print(f"Total frame-locked duration: {total_dur:.3f}s ({total_frames} frames, {total_dur / 60:.2f} min)")
 
     concat_txt = audio_dir / "concat.txt"
     concat_txt.write_text("\n".join(f"file '{w.as_posix()}'" for w in wavs), encoding="utf-8")
@@ -715,6 +858,7 @@ def main() -> None:
     music_wav = audio_dir / "ambient_pad.wav"
     _synthesize_ambient_bed(music_wav, total_dur + 0.5)
 
+    # Clean broadcast voice EQ + loudnorm resampled strictly to 48kHz stereo (zero clicks or clipping!)
     mixed_wav = audio_dir / "final_mix.wav"
     subprocess.run(
         [
@@ -725,9 +869,17 @@ def main() -> None:
             "-i",
             str(music_wav),
             "-filter_complex",
-            "[0:a]dynaudnorm=f=150:g=11[v];[v][1:a]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[out]",
+            (
+                "[0:a]highpass=f=75,lowpass=f=13000,loudnorm=I=-16:TP=-2.0:LRA=8,aresample=48000[v];"
+                "[v][1:a]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+                "alimiter=limit=0.95,apad,atrim=0:" + f"{total_dur:.6f}[out]"
+            ),
             "-map",
             "[out]",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
             str(mixed_wav),
         ],
         check=True,
@@ -735,8 +887,6 @@ def main() -> None:
         stderr=subprocess.DEVNULL,
     )
 
-    app = QApplication.instance() or QApplication(sys.argv)
-    _ = app
     anim = Animator()
 
     poster_path = DOCS_ASSETS / "video_poster.png"
@@ -773,9 +923,12 @@ def main() -> None:
         "aac",
         "-b:a",
         "192k",
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
         "-movflags",
         "+faststart",
-        "-shortest",
         str(out_mp4),
     ]
 
@@ -784,8 +937,7 @@ def main() -> None:
     img = QImage(WIDTH, HEIGHT, QImage.Format.Format_RGB888)
 
     t0 = 0.0
-    for idx, dur in enumerate(durations):
-        nf = max(1, int(round(dur * FPS)))
+    for idx, (dur, nf) in enumerate(zip(durations, frame_counts)):
         print(f"Rendering Chapter {idx + 1}/6 ({nf} frames)...")
         for f in range(nf):
             t_local = f / FPS
@@ -793,7 +945,7 @@ def main() -> None:
             p = QPainter(img)
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
             p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-            anim.draw_scene if False else anim.render_frame(p, idx, t_local, dur, t_global)
+            anim.render_frame(p, idx, t_local, dur, t_global)
             p.end()
             raw = bytes(img.constBits())
             if img.bytesPerLine() == WIDTH * 3:

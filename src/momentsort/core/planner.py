@@ -48,18 +48,20 @@ def _safe_sha256(path: Path) -> Optional[str]:
 
 
 def quick_edge_fingerprint(path: Path, edge_bytes: int = 65536) -> bytes:
-    """Read first + last 64 KB to rapidly rule out non-matching same-size files."""
+    """Return compact 32-byte SHA-256 digest of first + last 64 KB to quickly rule out non-matches."""
     size = path.stat().st_size
+    digest = hashlib.sha256()
     with path.open("rb") as fh:
         if size <= edge_bytes * 2:
-            return fh.read()
-        head = fh.read(edge_bytes)
-        fh.seek(size - edge_bytes)
-        tail = fh.read(edge_bytes)
-        return head + tail
+            digest.update(fh.read())
+        else:
+            digest.update(fh.read(edge_bytes))
+            fh.seek(size - edge_bytes)
+            digest.update(fh.read(edge_bytes))
+    return digest.digest()
 
 
-def compute_sha256(path: Path, chunk_size: int = 1024 * 1024) -> str:
+def compute_sha256(path: Path, chunk_size: int = 8 * 1024 * 1024) -> str:
     """Compute hex SHA-256 digest of a file incrementally."""
     digest = hashlib.sha256()
     with path.open("rb") as fh:
@@ -103,50 +105,93 @@ def next_available_name(dest_path: Path, reserved: set[Path]) -> Path:
 
 
 def _root_for_path(p: Path, input_roots: list[Path], output_dir: Path) -> Path:
-    try:
-        rp = p.resolve()
-        try:
-            rp.relative_to(output_dir.resolve())
-            return output_dir
-        except Exception:
-            pass
-        for root in input_roots:
-            try:
-                rp.relative_to(root.resolve())
-                return root
-            except Exception:
-                continue
-    except OSError:
-        pass
+    abs_p = os.path.normcase(os.path.abspath(str(p)))
+    out_abs = os.path.normcase(os.path.abspath(str(output_dir)))
+    if abs_p == out_abs or abs_p.startswith(out_abs.rstrip("\\/") + os.sep):
+        return output_dir
+    for root in input_roots:
+        r_abs = os.path.normcase(os.path.abspath(str(root)))
+        if abs_p == r_abs or abs_p.startswith(r_abs.rstrip("\\/") + os.sep):
+            return root
     return input_roots[0] if input_roots else output_dir
 
 
-def _index_output_existing_sizes(output_dir: Path, needed_sizes: set[int]) -> dict[int, list[Path]]:
-    """Fast os.scandir pass on `output_dir` collecting only files matching incoming non-zero sizes."""
+def _index_output_existing_sizes(
+    output_dir: Path,
+    needed_sizes: set[int],
+    workers: int = 4,
+) -> tuple[dict[int, list[Path]], dict[Path, tuple[int, int]]]:
+    """Parallel multi-threaded os.scandir pass on `output_dir` matching incoming sizes."""
+    from collections import deque
+    import threading
+
     matches: dict[int, list[Path]] = {}
+    stats: dict[Path, tuple[int, int]] = {}
     if not needed_sizes or not output_dir.is_dir():
-        return matches
-    stack = [output_dir]
-    while stack:
-        cur = stack.pop()
-        if cur.name == ".momentsort_logs":
-            continue
+        return matches, stats
+
+    def _scan_dir(folder: Path) -> tuple[list[tuple[Path, int, int]], list[Path]]:
+        found: list[tuple[Path, int, int]] = []
+        subdirs: list[Path] = []
         try:
-            with os.scandir(cur) as it:
+            with os.scandir(folder) as it:
                 for entry in it:
                     if entry.is_dir(follow_symlinks=False):
                         if entry.name != ".momentsort_logs":
-                            stack.append(Path(entry.path))
+                            subdirs.append(Path(entry.path))
                     elif entry.is_file(follow_symlinks=False):
                         try:
-                            sz = entry.stat(follow_symlinks=False).st_size
+                            st = entry.stat(follow_symlinks=False)
                         except OSError:
                             continue
-                        if sz in needed_sizes:
-                            matches.setdefault(sz, []).append(Path(entry.path))
+                        if st.st_size in needed_sizes:
+                            found.append((Path(entry.path), st.st_size, st.st_mtime_ns))
         except OSError:
-            continue
-    return matches
+            pass
+        return found, subdirs
+
+    root_found, root_dirs = _scan_dir(output_dir)
+    for fp, sz, mt_ns in root_found:
+        matches.setdefault(sz, []).append(fp)
+        stats[fp] = (sz, mt_ns)
+    if not root_dirs:
+        return matches, stats
+
+    q: deque[Path] = deque(root_dirs)
+    active = 0
+    cond = threading.Condition()
+    out_lock = threading.Lock()
+    pool_w = max(1, min(16, workers))
+
+    def _worker() -> None:
+        nonlocal active
+        local_hits: list[tuple[Path, int, int]] = []
+        while True:
+            with cond:
+                while not q and active > 0:
+                    cond.wait(timeout=0.05)
+                if not q and active == 0:
+                    break
+                cur = q.popleft()
+                active += 1
+            hits, ch = _scan_dir(cur)
+            local_hits.extend(hits)
+            with cond:
+                if ch:
+                    q.extend(ch)
+                active -= 1
+                cond.notify_all()
+        if local_hits:
+            with out_lock:
+                for fp, sz, mt_ns in local_hits:
+                    matches.setdefault(sz, []).append(fp)
+                    stats[fp] = (sz, mt_ns)
+
+    with ThreadPoolExecutor(max_workers=pool_w) as pool:
+        futs = [pool.submit(_worker) for _ in range(pool_w)]
+        for fut in futs:
+            fut.result()
+    return matches, stats
 
 
 def build_sort_plan(
@@ -225,9 +270,6 @@ def build_sort_plan(
                     edge_paths.add(f.path)
                     edge_paths.add(compare_p)
                     same_size_pairs.append((f.path, compare_p))
-                elif config.conflict_policy == ConflictPolicy.DECISION_QUEUE:
-                    conflict_hash_paths.add(f.path)
-                    conflict_hash_paths.add(compare_p)
             except OSError:
                 pass
 
@@ -238,6 +280,7 @@ def build_sort_plan(
 
     # Seed caches immediately from attached ScannedFile hashes and prior timestamped JSON index
     incoming_sizes: dict[int, list[Path]] = {}
+    stat_by_path: dict[Path, tuple[int, int]] = {}
     for f, _dt, _ds, _td, _dp in resolved_candidates:
         if f.sha256:
             hash_cache[f.path] = f.sha256
@@ -245,73 +288,104 @@ def build_sort_plan(
             incoming_sizes.setdefault(f.size_bytes, []).append(f.path)
 
     # Cross-directory & existing-Output metadata reuse:
-    # Check previous run metadata (`momentsort_index_*.json`) + existing Output files matching incoming sizes
+    # Check previous run metadata (`momentsort_index_*.json`) + parallel existing Output scan
     output_cached_by_sha: dict[str, Path] = {}
-    out_root_key = os.path.normcase(str(config.output_dir.resolve())) if config.output_dir.exists() else ""
+    out_root_key = os.path.normcase(os.path.abspath(str(config.output_dir))) if config.output_dir.exists() else ""
     out_bucket = hash_index.roots.get(out_root_key, {}) if out_root_key else {}
     needed_sizes = set(incoming_sizes.keys())
+
+    mgr = resource_manager or AdaptiveResourceManager()
+    scandir_workers = mgr.plan_allocation("scandir", 16, refresh_gpu=False).workers
+    _emit_progress(0, max(1, len(resolved_candidates)), f"Checking Output archive ({scandir_workers} threads)...")
+    out_disk_by_size, out_stats = _index_output_existing_sizes(
+        config.output_dir, needed_sizes, workers=scandir_workers
+    )
+    stat_by_path.update(out_stats)
 
     for rel_k, ent in list(out_bucket.items()):
         if ent.size <= 0 or ent.size not in needed_sizes:
             continue
         out_file = config.output_dir / Path(rel_k)
-        try:
-            st = out_file.stat()
-            if st.st_size == ent.size and st.st_mtime_ns == ent.mtime_ns:
-                if ent.edge_hex:
-                    edge_cache[out_file] = bytes.fromhex(ent.edge_hex)
-                if ent.sha256:
-                    hash_cache[out_file] = ent.sha256
-                    output_cached_by_sha.setdefault(ent.sha256, out_file)
-                continue
-        except OSError:
-            pass
+        st_pair = out_stats.get(out_file)
+        if st_pair is not None and st_pair[0] == ent.size and st_pair[1] == ent.mtime_ns:
+            if ent.edge_hex:
+                edge_cache[out_file] = bytes.fromhex(ent.edge_hex)
+            if ent.sha256:
+                hash_cache[out_file] = ent.sha256
+                output_cached_by_sha.setdefault(ent.sha256, out_file)
 
-    # Scan existing Output files matching any incoming non-zero size (covers pre-existing/non-indexed archives)
-    out_disk_by_size = _index_output_existing_sizes(config.output_dir, needed_sizes)
+    # Group same-size candidates cleanly (across inputs AND against Output archive)
+    edge_paths_set = set(edge_paths)
+    size_groups: dict[int, list[Path]] = {}
     for sz, plist in out_disk_by_size.items():
         inc_paths = incoming_sizes.get(sz, [])
-        for op in plist:
+        if inc_paths and plist:
+            grp = size_groups.setdefault(sz, [])
             for ip in inc_paths:
-                if ip != op:
+                if ip not in edge_paths_set:
+                    edge_paths_set.add(ip)
                     edge_paths.add(ip)
+                grp.append(ip)
+            for op in plist:
+                if op not in edge_paths_set:
+                    edge_paths_set.add(op)
                     edge_paths.add(op)
-                    same_size_pairs.append((ip, op))
+                grp.append(op)
 
-    # Also detect identical files across DIFFERENT input directories/subfolders (even with different names!)
     for sz, plist in incoming_sizes.items():
         if len(plist) >= 2:
-            anchor = plist[0]
-            edge_paths.add(anchor)
-            for other in plist[1:]:
-                if other != anchor:
-                    edge_paths.add(other)
-                    same_size_pairs.append((other, anchor))
+            grp = size_groups.setdefault(sz, [])
+            for p in plist:
+                if p not in edge_paths_set:
+                    edge_paths_set.add(p)
+                    edge_paths.add(p)
+                if p not in grp:
+                    grp.append(p)
 
     all_candidate_paths = edge_paths | conflict_hash_paths
     cached_hits = 0
     for p in all_candidate_paths:
         root_dir = _root_for_path(p, input_roots, config.output_dir)
-        e_cached, s_cached = lookup_cached_hashes(hash_index, root_dir, p)
+        e_cached, s_cached = lookup_cached_hashes(
+            hash_index, root_dir, p, stat_info=stat_by_path.get(p)
+        )
         if e_cached is not None and p in edge_paths:
             edge_cache[p] = e_cached
         if s_cached is not None and p not in hash_cache:
             hash_cache[p] = s_cached
             cached_hits += 1
 
-    mgr = resource_manager or AdaptiveResourceManager()
-    uncached_edges = [p for p in edge_paths if p not in edge_cache and p not in hash_cache]
-    total_work = max(1, len(uncached_edges) + len(same_size_pairs) + len(resolved_candidates))
+    # Storage-aware reader thread cap: avoid HDD head thrashing on spinning / external drives
+    from momentsort.core.resource_manager import classify_storage
+
+    def _storage_tuned_hash_workers(sample_paths: list[Path], max_wanted: int) -> tuple[int, str]:
+        profs = []
+        seen_roots: set[Path] = set()
+        for r in [*input_roots, config.output_dir]:
+            if r not in seen_roots:
+                seen_roots.add(r)
+                try:
+                    profs.append(classify_storage(r))
+                except Exception:
+                    pass
+        if profs and all(not pr.is_hdd and not pr.is_external for pr in profs):
+            return max(1, min(max_wanted, len(sample_paths))), "NVMe/SSD"
+        drive_budget = sum(pr.ideal_workers for pr in profs) if profs else 2
+        return max(1, min(max_wanted, max(2, min(4, drive_budget)), len(sample_paths))), "HDD/USB-tuned"
+
+    uncached_edges = [p for p in edge_paths if p not in edge_cache]
+    total_work = max(1, len(uncached_edges) + len(resolved_candidates))
     done_work = 0
 
     if uncached_edges:
-        hash_workers = mgr.plan_allocation("hash", len(uncached_edges), refresh_gpu=False).workers
+        cpu_wanted = mgr.plan_allocation("hash", len(uncached_edges), refresh_gpu=False).workers
+        edge_workers, tier_tag = _storage_tuned_hash_workers(uncached_edges, cpu_wanted)
         _emit_progress(
             0,
             total_work,
-            f"Checking fast file fingerprints (0/{len(uncached_edges)}, {cached_hits} cached)...",
+            f"Fingerprinting {len(uncached_edges)} size-matched files ({edge_workers} {tier_tag} threads, {cached_hits} cached)...",
         )
-        with ThreadPoolExecutor(max_workers=min(hash_workers, len(uncached_edges))) as pool:
+        with ThreadPoolExecutor(max_workers=edge_workers) as pool:
             futs = {pool.submit(_safe_edge, p): p for p in uncached_edges}
             for fut in as_completed(futs):
                 p = futs[fut]
@@ -319,17 +393,20 @@ def build_sort_plan(
                 done_work += 1
                 if edge_val is not None:
                     edge_cache[p] = edge_val
+                    st_p = stat_by_path.get(p)
                     update_hash_entry(
                         hash_index,
                         _root_for_path(p, input_roots, config.output_dir),
                         p,
+                        size=st_p[0] if st_p else None,
+                        mtime_ns=st_p[1] if st_p else None,
                         edge_bytes=edge_val,
                     )
-                if done_work % 10 == 0 or done_work == len(uncached_edges):
+                if done_work % 25 == 0 or done_work == len(uncached_edges):
                     _emit_progress(
                         done_work,
                         total_work,
-                        f"Fingerprinting collisions ({done_work}/{len(uncached_edges)}, {cached_hits} from history)...",
+                        f"Fingerprinting ({done_work}/{len(uncached_edges)}, {cached_hits} cached)...",
                     )
                 if controller is not None and not controller.wait_if_paused():
                     for rem in futs:
@@ -338,17 +415,32 @@ def build_sort_plan(
                         save_timestamped_hash_index(config.output_dir, hash_index)
                     return []
 
+    # ONLY run full SHA-256 on files where BOTH size_bytes AND 64KB edge digest actually match!
+    # Files whose edges differ cannot possibly be byte-identical and are skipped instantly.
     sha_targets: set[Path] = set()
     for p in conflict_hash_paths:
         if p not in hash_cache:
             sha_targets.add(p)
+
+    for _sz, plist in size_groups.items():
+        by_edge: dict[bytes, list[Path]] = {}
+        for p in plist:
+            ev = edge_cache.get(p)
+            if ev is not None:
+                by_edge.setdefault(ev, []).append(p)
+        for edge_group in by_edge.values():
+            if len(edge_group) >= 2:
+                for p in edge_group:
+                    if p not in hash_cache:
+                        sha_targets.add(p)
+
     for src_p, dst_p in same_size_pairs:
         e1 = edge_cache.get(src_p)
         e2 = edge_cache.get(dst_p)
         edges_match = (e1 is not None and e2 is not None and e1 == e2) or (
             src_p in hash_cache and dst_p in hash_cache
         )
-        if edges_match or config.conflict_policy == ConflictPolicy.DECISION_QUEUE:
+        if edges_match:
             if src_p not in hash_cache:
                 sha_targets.add(src_p)
             if dst_p not in hash_cache:
@@ -356,16 +448,17 @@ def build_sort_plan(
 
     if sha_targets:
         sha_list = list(sha_targets)
-        hash_workers = mgr.plan_allocation("hash", len(sha_list), refresh_gpu=False).workers
+        cpu_wanted = mgr.plan_allocation("hash", len(sha_list), refresh_gpu=False).workers
+        sha_workers, tier_tag = _storage_tuned_hash_workers(sha_list, cpu_wanted)
         sha_done = 0
         sha_total = len(sha_list)
         total_work = max(1, done_work + sha_total + len(resolved_candidates))
         _emit_progress(
             done_work,
             total_work,
-            f"Computing SHA-256 hashes across {min(hash_workers, sha_total)} CPU threads (0/{sha_total}, {cached_hits} cached)...",
+            f"Hashing {sha_total} edge-matched candidates ({sha_workers} {tier_tag} threads, {cached_hits} cached)...",
         )
-        with ThreadPoolExecutor(max_workers=min(hash_workers, sha_total)) as pool:
+        with ThreadPoolExecutor(max_workers=sha_workers) as pool:
             futs = {pool.submit(_safe_sha256, p): p for p in sha_list}
             for fut in as_completed(futs):
                 p = futs[fut]
@@ -374,18 +467,23 @@ def build_sort_plan(
                 done_work += 1
                 if sha_val is not None:
                     hash_cache[p] = sha_val
+                    st_p = stat_by_path.get(p)
                     update_hash_entry(
                         hash_index,
                         _root_for_path(p, input_roots, config.output_dir),
                         p,
+                        size=st_p[0] if st_p else None,
+                        mtime_ns=st_p[1] if st_p else None,
                         sha256=sha_val,
                     )
-                if sha_done % 5 == 0 or sha_done == sha_total:
+                if sha_done % 10 == 0 or sha_done == sha_total:
                     _emit_progress(
                         done_work,
                         total_work,
                         f"Hashing SHA-256 ({sha_done}/{sha_total}, {cached_hits} cached)...",
                     )
+                if sha_done % 250 == 0 and not config.dry_run and config.output_dir.is_dir():
+                    save_timestamped_hash_index(config.output_dir, hash_index)
                 if controller is not None and not controller.wait_if_paused():
                     for rem in futs:
                         rem.cancel()
@@ -422,18 +520,19 @@ def build_sort_plan(
         return hash_cache[p]
 
     total_cands = len(resolved_candidates)
-    base_action = "move" if config.operation_mode == OperationMode.MOVE else "copy"
 
     for idx, (f, resolved_dt, date_source, target_dir, dest_path) in enumerate(
         resolved_candidates, start=1
     ):
+        item_mode = config.mode_for_root(f.source_root or config.input_dir)
+        base_action = "move" if item_mode == OperationMode.MOVE else "copy"
         if controller is not None and not controller.wait_if_paused():
             return []
         if idx % 50 == 0 or idx == total_cands:
             _emit_progress(done_work + idx, done_work + total_cands, f"Finalizing preview ({idx}/{total_cands})...")
 
         try:
-            if f.path.resolve() == dest_path.resolve():
+            if os.path.normcase(os.path.abspath(str(f.path))) == os.path.normcase(os.path.abspath(str(dest_path))):
                 plan.append(
                     SortPlanItem(
                         source_file=f,
@@ -628,16 +727,17 @@ def build_sort_plan(
                 )
             )
         else:
-            if not src_hash:
-                src_hash = _get_hash(f.path)
-            if not dst_hash:
-                dst_hash = _get_hash(compare_path)
+            skip_msg = (
+                "64 KB edge differs (full hash skipped)"
+                if f.size_bytes == dest_size
+                else "Size differs (hash skipped)"
+            )
             conflict = ConflictItem(
                 source_file=f,
                 dest_path=dest_path if disk_exists else compare_path,
                 same_sha256=same_hash,
-                source_sha256=src_hash,
-                dest_sha256=dst_hash,
+                source_sha256=src_hash if src_hash else skip_msg,
+                dest_sha256=dst_hash if dst_hash else skip_msg,
                 source_size=f.size_bytes,
                 dest_size=dest_size,
                 source_mtime=f.mtime,

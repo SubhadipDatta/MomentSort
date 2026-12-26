@@ -316,6 +316,16 @@ QPushButton#danger:hover {
     background-color: #b03a3a;
 }
 
+QPushButton#warning {
+    background-color: #fef6e7;
+    border: 1px solid #d97706;
+    color: #9a5b13;
+}
+
+QPushButton#warning:hover {
+    background-color: #fdebd0;
+}
+
 QPushButton#optionCard {
     background-color: #f8faf9;
     color: #1d2622;
@@ -701,6 +711,16 @@ QPushButton#danger {
 
 QPushButton#danger:hover {
     background-color: #9e2d2d;
+}
+
+QPushButton#warning {
+    background-color: #362a16;
+    border: 1px solid #d97706;
+    color: #f4d38c;
+}
+
+QPushButton#warning:hover {
+    background-color: #4a391e;
 }
 
 QPushButton#optionCard {

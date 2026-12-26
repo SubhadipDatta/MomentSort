@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from momentsort.core.date_parser import FILENAME_TAG_KEY, parse_date_from_filename
 from momentsort.core.exiftool_client import extract_dates_for_files, friendly_tag_name
@@ -258,10 +258,10 @@ def _scan_single_dir(
     resolved_output: Optional[Path],
     patterns: list[str],
     recursive: bool,
-) -> tuple[int, list[tuple[Path, int, float]], list[Path], list[Path]]:
+) -> tuple[int, list[tuple[Path, int, int]], list[Path], list[Path]]:
     """Scan one directory with os.scandir and return `(seen, entries, ignored, child_dirs)`."""
     seen = 0
-    entries: list[tuple[Path, int, float]] = []
+    entries: list[tuple[Path, int, int]] = []
     ignored: list[Path] = []
     child_dirs: list[Path] = []
     try:
@@ -285,9 +285,9 @@ def _scan_single_dir(
                     else:
                         try:
                             st = entry.stat(follow_symlinks=False)
-                            entries.append((entry_path, st.st_size, st.st_mtime))
+                            entries.append((entry_path, st.st_size, st.st_mtime_ns))
                         except OSError:
-                            entries.append((entry_path, 0, datetime.now().timestamp()))
+                            entries.append((entry_path, 0, int(datetime.now().timestamp() * 1_000_000_000)))
     except OSError:
         pass
     return seen, entries, ignored, child_dirs
@@ -299,11 +299,14 @@ def _fast_walk_scandir(
     resolved_output: Optional[Path],
     patterns: list[str],
     recursive: bool,
-    candidate_entries: list[tuple[Path, int, float]],
+    candidate_entries: list[tuple[Path, int, int]],
     ignored_files: list[Path],
     scan_workers: int = 1,
+    controller: Optional[Any] = None,
 ) -> int:
     """Parallel recursive os.scandir walker caching file size and mtime directly."""
+    if controller is not None and not controller.wait_if_paused():
+        return 0
     seen, root_entries, root_ignored, child_dirs = _scan_single_dir(
         root_dir, input_dir, resolved_output, patterns, recursive
     )
@@ -318,6 +321,8 @@ def _fast_walk_scandir(
     if scan_workers <= 1:
         stack = list(child_dirs)
         while stack:
+            if controller is not None and not controller.wait_if_paused():
+                break
             cur = stack.pop()
             s, e, ign, ch = _scan_single_dir(
                 cur, input_dir, resolved_output, patterns, recursive
@@ -339,14 +344,20 @@ def _fast_walk_scandir(
     def _walk_worker() -> None:
         nonlocal seen, active_dirs
         local_seen = 0
-        local_entries: list[tuple[Path, int, float]] = []
+        local_entries: list[tuple[Path, int, int]] = []
         local_ignored: list[Path] = []
 
         while True:
+            if controller is not None and not controller.wait_if_paused():
+                with cond:
+                    cond.notify_all()
+                break
             with cond:
                 while not dir_queue and active_dirs > 0:
+                    if controller is not None and controller.is_stopped:
+                        break
                     cond.wait(timeout=0.05)
-                if not dir_queue and active_dirs == 0:
+                if (controller is not None and controller.is_stopped) or (not dir_queue and active_dirs == 0):
                     break
                 cur = dir_queue.popleft()
                 active_dirs += 1
@@ -380,11 +391,7 @@ def _fast_walk_scandir(
 
 
 def _norm_real_path(path: Path) -> str:
-    try:
-        resolved = str(path.resolve())
-    except OSError:
-        resolved = os.path.abspath(str(path))
-    return os.path.normcase(resolved)
+    return os.path.normcase(os.path.abspath(str(path)))
 
 
 def _dedupe_input_roots(raw_dirs: Path | Sequence[Path], recursive: bool) -> list[Path]:
@@ -419,6 +426,7 @@ def scan_input_folder(
     exiftool_path: Optional[str] = None,
     progress_cb: Optional[Callable[[str, int, int], None]] = None,
     resource_manager: Optional[AdaptiveResourceManager] = None,
+    controller: Optional[Any] = None,
 ) -> ScanResult:
     """Scan one or more input folders using adaptive multi-CPU concurrency and classify date tiers."""
     from momentsort.core.resource_manager import AdaptiveResourceManager
@@ -441,7 +449,7 @@ def scan_input_folder(
     patterns = [p.strip().lower() for p in (ignore_patterns or []) if p.strip()]
     resolved_output = output_dir.resolve() if output_dir else None
 
-    all_candidates: list[tuple[Path, int, float, Path]] = []
+    all_candidates: list[tuple[Path, int, int, Path]] = []
     ignored_files: list[Path] = []
     seen_real_files: set[str] = set()
     total_seen = 0
@@ -455,7 +463,9 @@ def scan_input_folder(
         )
 
     for root in input_roots:
-        root_entries: list[tuple[Path, int, float]] = []
+        if controller is not None and not controller.wait_if_paused():
+            break
+        root_entries: list[tuple[Path, int, int]] = []
         root_ignored: list[Path] = []
         seen_here = _fast_walk_scandir(
             root_dir=root,
@@ -466,14 +476,29 @@ def scan_input_folder(
             candidate_entries=root_entries,
             ignored_files=root_ignored,
             scan_workers=walk_alloc.workers,
+            controller=controller,
         )
         total_seen += seen_here
-        for p, sz, mt in root_entries:
+        for p, sz, mt_ns in root_entries:
             rk = _norm_real_path(p)
             if rk not in seen_real_files:
                 seen_real_files.add(rk)
-                all_candidates.append((p, sz, mt, root))
+                all_candidates.append((p, sz, mt_ns, root))
         ignored_files.extend(root_ignored)
+
+    if controller is not None and controller.is_stopped:
+        return ScanResult(
+            input_dir=primary_root,
+            input_dirs=input_roots,
+            total_files_seen=total_seen,
+            ignored_files=ignored_files,
+            extension_counts={},
+            discovered_tags=[],
+            tier_summaries=[],
+            files=[],
+            exiftool_available=False,
+            stopped=True,
+        )
 
     candidate_paths = [p for p, _sz, _mt, _rt in all_candidates]
     ext_counts: Counter[str] = Counter()
@@ -500,26 +525,42 @@ def scan_input_folder(
         resource_manager=mgr,
         telemetry_out=et_telemetry,
         status_cb=_meta_status,
+        controller=controller,
     )
+    if controller is not None and controller.is_stopped:
+        return ScanResult(
+            input_dir=primary_root,
+            input_dirs=input_roots,
+            total_files_seen=total_seen,
+            ignored_files=ignored_files,
+            extension_counts=dict(sorted(ext_counts.items(), key=lambda kv: (-kv[1], kv[0]))),
+            discovered_tags=[],
+            tier_summaries=[],
+            files=[],
+            exiftool_available=exiftool_ok,
+            exiftool_version=exiftool_ver,
+            exiftool_path=resolved_exe,
+            stopped=True,
+        )
 
     hash_idx = None
+    _lookup_cached = None
     if output_dir and output_dir.is_dir():
-        from momentsort.core.hash_index import load_latest_hash_index
+        from momentsort.core.hash_index import load_latest_hash_index, lookup_cached_hashes
 
         hash_idx = load_latest_hash_index(output_dir)
+        _lookup_cached = lookup_cached_hashes if (hash_idx is not None and hash_idx.roots) else None
 
     scanned_files: list[ScannedFile] = []
-    for p, size, mtime_ts, src_root in all_candidates:
+    for p, size, mtime_ns, src_root in all_candidates:
         meta_dates = dates_map.get(p, {})
         fn_date = parse_date_from_filename(p.name)
         gps_dt = gps_map.get(p)
         tier, best_dt, best_src, gps_match = classify_file_best_date(meta_dates, fn_date, gps_dt)
         ext = p.suffix.lstrip(".").lower() or "(no_ext)"
         cached_sha = ""
-        if hash_idx is not None and hash_idx.roots:
-            from momentsort.core.hash_index import lookup_cached_hashes
-
-            _e, s_hex = lookup_cached_hashes(hash_idx, src_root, p)
+        if _lookup_cached is not None and hash_idx is not None:
+            _e, s_hex = _lookup_cached(hash_idx, src_root, p, stat_info=(size, mtime_ns))
             if s_hex:
                 cached_sha = s_hex
         scanned_files.append(
@@ -528,7 +569,7 @@ def scan_input_folder(
                 relative_path=p.relative_to(src_root),
                 extension=ext,
                 size_bytes=size,
-                mtime=datetime.fromtimestamp(mtime_ts),
+                mtime=datetime.fromtimestamp(mtime_ns / 1_000_000_000),
                 metadata_dates=meta_dates,
                 filename_date=fn_date,
                 gps_date=gps_dt,

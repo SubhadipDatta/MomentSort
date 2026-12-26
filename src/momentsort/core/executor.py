@@ -120,26 +120,29 @@ def _choose_transfer_strategy(
     from momentsort.core.resource_manager import TransferStrategy, plan_transfer_strategy
 
     cpu_workers = resource_manager.plan_allocation("transfer", max(1, len(work_items))).workers
-    is_move = config.operation_mode == OperationMode.MOVE
     roots = list(
         dict.fromkeys((it.source_file.source_root or config.input_dir) for it in work_items)
     ) or config.effective_input_dirs
 
-    strategy = plan_transfer_strategy(roots[0], config.output_dir, is_move, cpu_workers)
+    root0_move = config.mode_for_root(roots[0]) == OperationMode.MOVE
+    strategy = plan_transfer_strategy(roots[0], config.output_dir, root0_move, cpu_workers)
+    has_mixed_modes = len({config.mode_for_root(r) for r in roots}) > 1
     for extra_root in roots[1:]:
-        sub = plan_transfer_strategy(extra_root, config.output_dir, is_move, cpu_workers)
+        sub_move = config.mode_for_root(extra_root) == OperationMode.MOVE
+        sub = plan_transfer_strategy(extra_root, config.output_dir, sub_move, cpu_workers)
+        mode_tag = "Copy + Move" if has_mixed_modes else ("Move" if sub_move else "Copy")
         strategy = TransferStrategy(
             src_profile=sub.src_profile
             if sub.src_profile.ideal_workers < strategy.src_profile.ideal_workers
             else strategy.src_profile,
             dst_profile=strategy.dst_profile,
             same_volume=strategy.same_volume and sub.same_volume,
-            is_move=is_move,
+            is_move=root0_move and sub_move,
             initial_workers=min(strategy.initial_workers, sub.initial_workers),
             min_workers=min(strategy.min_workers, sub.min_workers),
             max_workers=min(strategy.max_workers, sub.max_workers),
             buffer_bytes=min(strategy.buffer_bytes, sub.buffer_bytes),
-            summary_label=f"{'Move' if is_move else 'Copy'}: {len(roots)} Input Folders → {strategy.dst_profile.label}",
+            summary_label=f"{mode_tag}: {len(roots)} Input Folders → {strategy.dst_profile.label}",
         )
     if max_workers is not None:
         forced = max(1, max_workers)
@@ -186,10 +189,12 @@ def execute_sort_plan(
                 summary.stopped = True
                 summary.remaining = len(work_items) - idx + 1
                 break
-            _increment_summary(summary, item.action, config.operation_mode)
+            item_mode = config.mode_for_root(item.source_file.source_root or config.input_dir)
+            _increment_summary(summary, item.action, item_mode)
             log_entries.append(
                 {
                     "action": f"dry_run:{item.action}",
+                    "mode": item_mode.value,
                     "source": str(item.source_file.path),
                     "destination": str(item.dest_path),
                     "date_source": item.date_source,
@@ -294,7 +299,8 @@ def execute_sort_plan(
 
         src = item.source_file.path
         dst = item.dest_path
-        is_move = config.operation_mode == OperationMode.MOVE
+        item_mode = config.mode_for_root(item.source_file.source_root or config.input_dir)
+        is_move = item_mode == OperationMode.MOVE
         newly_created_dir = False
         target_parent = dst.parent
         buf = strategy.buffer_bytes
@@ -377,11 +383,12 @@ def execute_sort_plan(
                         sz = max(0, item.source_file.size_bytes)
                         bytes_transferred += sz
                         win_bytes += sz
-                        _increment_summary(summary, item.action, config.operation_mode)
+                        it_mode = config.mode_for_root(item.source_file.source_root or config.input_dir)
+                        _increment_summary(summary, item.action, it_mode)
                         log_entries.append(
                             {
                                 "action": item.action,
-                                "mode": config.operation_mode.value,
+                                "mode": it_mode.value,
                                 "source": str(item.source_file.path),
                                 "destination": str(final_dst),
                                 "date_source": item.date_source,
