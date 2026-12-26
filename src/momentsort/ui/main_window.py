@@ -587,7 +587,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self._chart_card)
 
         self._timeline_card = TimelineRangeWidget()
-        self._timeline_card.rangeChanged.connect(self._on_filter_criteria_changed)
+        self._timeline_card.rangeChanged.connect(self._update_live_filter_stats)
         lay.addWidget(self._timeline_card)
 
         # File formats card
@@ -1689,6 +1689,7 @@ class MainWindow(QMainWindow):
         self._no_junk_lbl.setVisible(len(ign_items) == 0)
 
         self._tier_checkboxes.clear()
+        self._timeline_card.set_dates([], preserve_selection=False)
         self._on_filter_criteria_changed()
 
         self._nav_buttons[1].setEnabled(True)
@@ -1724,7 +1725,7 @@ class MainWindow(QMainWindow):
                 dates.append(f.best_date.date())
             else:
                 undated_cnt += 1
-        self._timeline_card.set_dates(dates, undated_count=undated_cnt)
+        self._timeline_card.set_dates(dates, undated_count=undated_cnt, preserve_selection=True)
         self._update_live_filter_stats()
 
     def _update_live_filter_stats(self) -> None:

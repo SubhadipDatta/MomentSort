@@ -122,6 +122,31 @@ def test_momentsort_ui_workflow_dynamic_junk_and_tour(tmp_path: Path):
     assert win._timeline_card._min_lbl.text() == date(2026, 6, 15).isoformat()
     assert "(0 files)" in win._timeline_card._include_undated_chk.text()
 
+    # Verify Hotel-Booking Calendar Picker + Canvas Drag preserve selections without resetting
+    from momentsort.ui.widgets.timeline_bar import DateRangeCalendarDialog
+
+    win._timeline_card.set_dates([date(2024, 1, 1), date(2024, 6, 15), date(2024, 12, 31)], undated_count=0)
+    cal = DateRangeCalendarDialog(
+        min_date=date(2024, 1, 1),
+        max_date=date(2024, 12, 31),
+        cur_from=date(2024, 1, 1),
+        cur_to=date(2024, 12, 31),
+        all_dates=[date(2024, 1, 1), date(2024, 6, 15), date(2024, 12, 31)],
+        parent=win,
+    )
+    from PySide6.QtCore import QDate
+
+    cal._on_date_clicked(QDate(2024, 2, 1))
+    cal._on_date_clicked(QDate(2024, 10, 1))
+    assert cal.selected_dates() == (date(2024, 2, 1), date(2024, 10, 1))
+    cal._on_date_text_edited("2024-03-10", is_end=False)
+    cal._on_date_text_edited("2024-09-20", is_end=True)
+    assert cal.selected_dates() == (date(2024, 3, 10), date(2024, 9, 20))
+    win._timeline_card.set_selected_range(*cal.selected_dates())
+    assert win._timeline_card.selected_range() == (date(2024, 3, 10), date(2024, 9, 20))
+    cal.close()
+    win._timeline_card.set_dates([date(2026, 6, 15)], undated_count=0, preserve_selection=False)
+
     # Dynamic junk list: 0 junk files -> zero junk chips shown & calm banner visible!
     assert len(win._ignore_chips._chips) == 0
     assert win._no_junk_lbl.isHidden() is False
