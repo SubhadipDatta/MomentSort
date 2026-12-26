@@ -108,7 +108,7 @@ def test_parallel_nested_scan_and_parallel_plan(tmp_path: Path):
     out_dir = tmp_path / "out"
     (in_dir / "TripA").mkdir(parents=True)
     (in_dir / "TripB" / "Day2").mkdir(parents=True)
-    (out_dir / "2025" / "July").mkdir(parents=True)
+    (out_dir / "2025" / "07-July").mkdir(parents=True)
 
     sample = tmp_path / "_template.jpg"
     img = Image.new("RGB", (24, 24), (20, 110, 80))
@@ -123,8 +123,8 @@ def test_parallel_nested_scan_and_parallel_plan(tmp_path: Path):
         (parent / f"DSC_{idx:04d}.jpg").write_bytes(raw)
 
     # Pre-populate 1 identical and 1 modified collision in Output
-    (out_dir / "2025" / "July" / "DSC_0000.jpg").write_bytes(raw)
-    (out_dir / "2025" / "July" / "DSC_0001.jpg").write_bytes(b"different-existing-bytes")
+    (out_dir / "2025" / "07-July" / "DSC_0000.jpg").write_bytes(raw)
+    (out_dir / "2025" / "07-July" / "DSC_0001.jpg").write_bytes(b"different-existing-bytes")
 
     mgr = AdaptiveResourceManager(mode=PerformanceMode.AUTO_TURBO)
     res = scan_input_folder(in_dir, out_dir, resource_manager=mgr)
@@ -192,7 +192,7 @@ def test_input_subfolder_duplicate_overwrite_chain_is_deterministic(tmp_path: Pa
     assert summary.copied == 1
     assert summary.overwritten == 1
     assert summary.skipped_identical == 1
-    dest = out_dir / "2025" / "July" / "IMG_20250710_120000.jpg"
+    dest = out_dir / "2025" / "07-July" / "IMG_20250710_120000.jpg"
     assert dest.read_bytes() == b"version-c-winner"
 
 
@@ -309,8 +309,67 @@ def test_persistent_hash_index_merge_invalidation_and_plan_cancel(tmp_path: Path
     actions3 = {it.source_file.path: it.action for it in plan3}
     assert actions3[f2] == "conflict_pending"
 
+
+def test_multi_input_directories_dedupe_and_cached_output_check(tmp_path: Path):
+    in1 = tmp_path / "phone_dcim"
+    in2 = tmp_path / "camera_card"
+    nested = in1 / "trip_day1"
+    out_dir = tmp_path / "sorted_archive"
+    nested.mkdir(parents=True)
+    (in2 / "raw").mkdir(parents=True)
+    out_dir.mkdir()
+
+    # Shared identical bytes between in1 (A.jpg), in2 (Copy_Of_A.jpg under different name!), and Output
+    shared_bytes = b"UNIQUE-CAMERA-PAYLOAD-001" * 20
+    a1 = nested / "IMG_20240610_101500.jpg"
+    a1.write_bytes(shared_bytes)
+
+    a2_diff_name = in2 / "raw" / "BACKUP_20240610_101500.jpg"
+    a2_diff_name.write_bytes(shared_bytes)
+
+    # Same filename across in1 & in2 with DIFFERENT content -> conflict!
+    c1 = in1 / "IMG_20240612_090000.jpg"
+    c2 = in2 / "IMG_20240612_090000.jpg"
+    c1.write_bytes(b"FIRST-SHOOT-BYTES-AAA")
+    c2.write_bytes(b"SECOND-SHOOT-BYTES-BBBB")
+
+    mgr = AdaptiveResourceManager(mode=PerformanceMode.AUTO_TURBO)
+    # Include overlapping nested dir inside input list — scanner should deduplicate cleanly
+    scan = scan_input_folder([in1, nested, in2], output_dir=out_dir, recursive=True, resource_manager=mgr)
+    assert len(scan.input_dirs) == 2
+    assert len(scan.files) == 4
+
+    cfg = SortConfig(
+        input_dir=in1,
+        input_dirs=[in1, in2],
+        output_dir=out_dir,
+        included_extensions=["jpg"],
+    )
+    plan1 = build_sort_plan(scan.files, cfg, resource_manager=mgr)
+    by_src = {it.source_file.path: it for it in plan1}
+    assert by_src[a1].action == "copy"
+    # Even under a different filename in a 2nd input folder, identical SHA-256 auto-skips!
+    assert by_src[a2_diff_name].action == "skip_identical"
+    assert by_src[c1].action == "copy"
+    assert by_src[c2].action == "conflict_pending"
+
+    # Execute first batch (skips c2 conflict), persisting Output SHA-256 cache metadata
+    by_src[c2].included = False
+    summary = execute_sort_plan(plan1, cfg, resource_manager=mgr)
+    assert summary.copied == 2
+    assert summary.skipped_identical == 1
+
+    # Re-run with cached previous metadata in Output/.momentsort_logs -> a1 now matches Output cache too!
+    scan2 = scan_input_folder([in1, in2], output_dir=out_dir, recursive=True, resource_manager=mgr)
+    plan2 = build_sort_plan(scan2.files, cfg, resource_manager=mgr)
+    by_src2 = {it.source_file.path: it for it in plan2}
+    assert by_src2[a1].action == "skip_identical"
+    assert by_src2[a2_diff_name].action == "skip_identical"
+    assert by_src2[c1].action == "skip_identical"
+    assert by_src2[c2].action == "conflict_pending"
+
     # Cancellation via ExecutionController during Preview Build returns cleanly
     ctrl = ExecutionController()
     ctrl.stop()
-    cancelled_plan = build_sort_plan(res3.files, cfg, resource_manager=mgr, controller=ctrl)
+    cancelled_plan = build_sort_plan(scan2.files, cfg, resource_manager=mgr, controller=ctrl)
     assert cancelled_plan == []

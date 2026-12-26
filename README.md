@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Cross-Platform Intelligent Photo &amp; Video Organizer</b><br>
-  Camera metadata waterfall • Adaptive ≥70% Multi-CPU engine • Native kernel-speed Copy/Move • Calendar &amp; Timeline date range • Inline video playback • SHA-256 deduplication
+  Multi-folder recursive scan • Camera metadata waterfall • Adaptive ≥70% Multi-CPU engine • Native kernel-speed Copy/Move • Calendar &amp; Timeline date range • Inline video playback • Cached SHA-256 deduplication
 </p>
 
 <p align="center">
@@ -29,6 +29,7 @@
 </p>
 
 <p align="center">
+  <a href="#intro-video"><b>Intro Video</b></a> •
   <a href="#direct-downloads"><b>Direct Downloads</b></a> •
   <a href="#quick-guide"><b>Quick Guide</b></a> •
   <a href="docs/MomentSort_User_Guide.pdf"><b>Full PDF Manual</b></a> •
@@ -38,9 +39,23 @@
 
 ---
 
+## Intro Video
+
+Watch how **MomentSort v0.5.4** turns messy camera cards, phone backups, and multiple input folders into clean `Year / Month` libraries:
+
+<p align="center">
+  <a href="https://github.com/SubhadipDatta/MomentSort/raw/main/docs/assets/MomentSort_Intro.mp4" title="Watch MomentSort Intro Video (1080p MP4 with Voiceover)">
+    <img src="docs/assets/video_poster.png" alt="Watch MomentSort v0.5.4 Intro Video" width="88%" />
+  </a>
+  <br />
+  <sub>Click the preview above or <a href="docs/assets/MomentSort_Intro.mp4">open <code>docs/assets/MomentSort_Intro.mp4</code></a> to watch the full HD animated overview with voiceover.</sub>
+</p>
+
+---
+
 ## About MomentSort
 
-**MomentSort** turns scattered camera dumps, SD cards, phone backups, and nested folders into clean `Year / Month` media libraries (such as `2026/June`) without losing a single byte of embedded camera metadata (`EXIF`, `XMP`, `IPTC`, `QuickTime`, `GPS`) or file timestamps.
+**MomentSort** turns scattered camera dumps, SD cards, phone backups, and multiple nested folders into clean `Year / Month` media libraries (default: `2026/06-June`, `{YYYY}/{MM}-{MMMM}`) without losing a single byte of embedded camera metadata (`EXIF`, `XMP`, `IPTC`, `QuickTime`, `GPS`) or file timestamps.
 
 It ships with its own isolated Python runtime and bundled **ExifTool**, requires zero terminal commands to use, and automatically scales folder scanning, metadata parsing, SHA-256 verification, and file transfers across your available CPU cores.
 
@@ -70,7 +85,7 @@ Pre-built standalone binaries are built natively for **64-bit x64** and **ARM64*
 
 Four guided steps — also accessible anytime inside the app via **Guide** (animated walkthrough) or **Interactive Tour**:
 
-1. **Folders & Layout** — Select your **Input Folder** and **Output Folder**, pick **Copy (Safe)** or **Move**, and choose a clean layout such as `2026/June` (`{YYYY}/{MMMM}`). Already organized folders in Output merge safely without overwriting identically matched files.
+1. **Multiple Input Folders & Layout** — Select your primary **Input Folder**, click **+ Add Folder** to queue multiple folders/drives together (each scanned recursively), and pick your **Output Folder**. Choose **Copy (Safe)** or **Move**, with clean chronological folders like `2026/06-June` (`{YYYY}/{MM}-{MMMM}`). Already organized folders in Output merge safely using cached SHA-256 metadata without overwriting identically matched files.
 2. **Filter & Calendar Date Range** — MomentSort scans folders and reads EXIF/QuickTime metadata in parallel (`>=70%` adaptive CPU usage). Toggle file formats (`JPG`, `HEIC`, `RAW`, `MP4`, `MOV`, etc.), uncheck any detected junk (`Screenshots`, `.trush`, `.trashed`, `Thumbs.db`), drag the **Timeline Slider** or open the **Hotel-Booking Calendar Picker** (click or type `YYYY-MM-DD` start/end dates), and choose which capture-date tiers to include.
 3. **Preview & Media Player** — Filter cards by **All**, **Photos**, **Videos**, **File Modified**, **Identical**, or **Conflicts**, inspect photos or play videos directly inside the app, and uncheck any individual file you want to skip.
 4. **Organize & Summary** — Choose what happens when filenames match (**Compare Side-by-Side**, **Overwrite**, **Skip**, or **Keep Both**) and when **SHA-256** hashes match 100% identically (**Auto-Skip**, **Skip & Delete Duplicate from Input**, **Send to Review**, or **Overwrite**). Click **Start Sorting Now** — folders are created just-in-time only for transferred files, and you can **Pause**, **Resume**, or **Stop** safely at any point.

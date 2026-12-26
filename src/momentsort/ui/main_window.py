@@ -103,14 +103,14 @@ class _ScanWorker(QThread):
 
     def __init__(
         self,
-        input_dir: Path,
+        input_dirs: list[Path],
         output_dir: Optional[Path],
         recursive: bool,
         exiftool_path: Optional[str],
         resource_manager: AdaptiveResourceManager,
     ):
         super().__init__()
-        self.input_dir = input_dir
+        self.input_dirs = input_dirs
         self.output_dir = output_dir
         self.recursive = recursive
         self.exiftool_path = exiftool_path
@@ -119,7 +119,7 @@ class _ScanWorker(QThread):
     def run(self) -> None:
         try:
             result = scan_input_folder(
-                input_dir=self.input_dir,
+                input_dir=self.input_dirs,
                 output_dir=self.output_dir,
                 recursive=self.recursive,
                 ignore_patterns=[],
@@ -228,6 +228,7 @@ class MainWindow(QMainWindow):
         self._last_summary: Optional[ExecutionSummary] = None
         self._exec_controller: Optional[ExecutionController] = None
         self._plan_controller: Optional[ExecutionController] = None
+        self._extra_input_dirs: list[Path] = []
         self._tour: Optional[TourOverlay] = None
         self._win32_snap_applied = False
 
@@ -455,17 +456,33 @@ class MainWindow(QMainWindow):
         t1.setObjectName("sectionTitle")
         fc.addWidget(t1)
 
-        fc.addWidget(QLabel("Input Folder (unsorted photos and videos)"))
+        fc.addWidget(QLabel("Input Folders (add one or multiple unsorted folders)"))
         in_row = QHBoxLayout()
         self._input_edit = QLineEdit()
-        self._input_edit.setPlaceholderText("Select source folder...")
+        self._input_edit.setPlaceholderText("Select primary input folder...")
         in_btn = QPushButton("Browse")
         in_btn.clicked.connect(self._browse_input)
+        self._add_input_btn = QPushButton("+ Add Folder")
+        self._add_input_btn.setToolTip("Add another Input directory (each scanned cleanly with its subfolders)")
+        self._add_input_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._add_input_btn.clicked.connect(self._add_input_folder)
         in_row.addWidget(self._input_edit, stretch=1)
         in_row.addWidget(in_btn)
+        in_row.addWidget(self._add_input_btn)
         fc.addLayout(in_row)
 
-        self._recursive_chk = QCheckBox("Scan subfolders inside Input Folder")
+        self._extra_inputs_wrap = QFrame()
+        self._extra_inputs_wrap.setObjectName("extraInputsBox")
+        self._extra_inputs_wrap.setStyleSheet(
+            "QFrame#extraInputsBox { border: 1px solid rgba(128,140,134,0.22); border-radius: 8px; padding: 4px 8px; }"
+        )
+        self._extra_inputs_layout = QVBoxLayout(self._extra_inputs_wrap)
+        self._extra_inputs_layout.setContentsMargins(6, 6, 6, 6)
+        self._extra_inputs_layout.setSpacing(4)
+        self._extra_inputs_wrap.setVisible(False)
+        fc.addWidget(self._extra_inputs_wrap)
+
+        self._recursive_chk = QCheckBox("Scan subfolders inside every Input Folder")
         self._recursive_chk.setChecked(True)
         fc.addWidget(self._recursive_chk)
 
@@ -532,7 +549,7 @@ class MainWindow(QMainWindow):
 
         mid_fmt = QVBoxLayout()
         mid_fmt.addWidget(QLabel("Custom Pattern ({YYYY}, {MMMM}, {MM}, {DD})"))
-        self._template_edit = QLineEdit("{YYYY}/{MMMM}")
+        self._template_edit = QLineEdit("{YYYY}/{MM}-{MMMM}")
         self._template_edit.textChanged.connect(self._update_template_preview)
         mid_fmt.addWidget(self._template_edit)
 
@@ -1023,14 +1040,14 @@ class MainWindow(QMainWindow):
 
         steps: list[TourStep] = [
             TourStep(
-                "Choose Input & Output Folders",
-                "Select your messy source folder and your destination archive. Existing files in Output are safely verified with SHA-256.",
+                "Choose One or Multiple Input Folders",
+                "Pick your source folder or click '+ Add Folder' to scan several folders/drives together. Existing files in Output and all inputs are verified with SHA-256.",
                 lambda: self._folder_card,
                 lambda: self._go_to_step(0),
             ),
             TourStep(
                 "Copy vs. Move & Folder Format",
-                "Choose Copy (safe default) or Move, test safely with Test Mode, and pick clean folder names like 2026/June.",
+                "Choose Copy (safe default) or Move, test safely with Test Mode, and pick clean folder names like 2026/06-June.",
                 lambda: self._layout_card,
                 lambda: self._go_to_step(0),
             ),
@@ -1046,8 +1063,8 @@ class MainWindow(QMainWindow):
             steps.extend(
                 [
                     TourStep(
-                        "Timeline Date Range Slider",
-                        "Drag the left and right handles across the histogram to sort only memories from a specific date span.",
+                        "Calendar Picker & Timeline Range",
+                        "Drag timeline handles or open 'Select Dates (Calendar)' to click or type exact Start & End dates.",
                         lambda: self._timeline_card,
                         lambda: self._go_to_step(1),
                     ),
@@ -1299,6 +1316,7 @@ class MainWindow(QMainWindow):
             return
         data = {
             "input_dir": self._input_edit.text().strip(),
+            "input_dirs": [str(p) for p in self._collect_input_dirs()],
             "output_dir": self._output_edit.text().strip(),
             "recursive": self._recursive_chk.isChecked(),
             "operation_mode": "move" if self._move_radio.isChecked() else "copy",
@@ -1326,7 +1344,14 @@ class MainWindow(QMainWindow):
             show_error(self, "Load Profile Failed", str(exc))
             return
 
-        self._input_edit.setText(data.get("input_dir", ""))
+        saved_extras = data.get("input_dirs")
+        if isinstance(saved_extras, list) and saved_extras:
+            self._input_edit.setText(str(saved_extras[0]))
+            self._extra_input_dirs = [Path(p) for p in saved_extras[1:] if str(p).strip()]
+        else:
+            self._input_edit.setText(data.get("input_dir", ""))
+            self._extra_input_dirs = []
+        self._refresh_extra_inputs_ui()
         self._output_edit.setText(data.get("output_dir", ""))
         self._recursive_chk.setChecked(bool(data.get("recursive", True)))
         if data.get("operation_mode") == "move":
@@ -1334,7 +1359,7 @@ class MainWindow(QMainWindow):
         else:
             self._copy_radio.setChecked(True)
         self._dry_run_chk.setChecked(bool(data.get("dry_run", False)))
-        self._set_template_value(data.get("folder_template", "{YYYY}/{MMMM}"))
+        self._set_template_value(data.get("folder_template", "{YYYY}/{MM}-{MMMM}"))
         self._unknown_edit.setText(data.get("unknown_folder", "Unknown_Date"))
         if isinstance(data.get("ignore_patterns"), list):
             self._ignore_chips.set_selected_keys(set(data["ignore_patterns"]))
@@ -1345,7 +1370,7 @@ class MainWindow(QMainWindow):
 
     def _reset_settings(self) -> None:
         self._settings.clear()
-        self._set_template_value("{YYYY}/{MMMM}")
+        self._set_template_value("{YYYY}/{MM}-{MMMM}")
         self._unknown_edit.setText("Unknown_Date")
         self._copy_radio.setChecked(True)
         self._dry_run_chk.setChecked(False)
@@ -1366,13 +1391,23 @@ class MainWindow(QMainWindow):
 
     def _load_settings(self) -> None:
         self._input_edit.setText(self._settings.value("input_dir", ""))
+        raw_extras = self._settings.value("extra_input_dirs_json", "[]")
+        try:
+            self._extra_input_dirs = [Path(p) for p in json.loads(str(raw_extras)) if str(p).strip()]
+        except Exception:
+            self._extra_input_dirs = []
+        self._refresh_extra_inputs_ui()
         self._output_edit.setText(self._settings.value("output_dir", ""))
-        saved_tpl = self._settings.value("folder_template", "{YYYY}/{MMMM}")
+        saved_tpl = self._settings.value("folder_template", "{YYYY}/{MM}-{MMMM}")
         self._set_template_value(saved_tpl)
         self._unknown_edit.setText(self._settings.value("unknown_folder", "Unknown_Date"))
 
     def _save_settings(self) -> None:
         self._settings.setValue("input_dir", self._input_edit.text().strip())
+        self._settings.setValue(
+            "extra_input_dirs_json",
+            json.dumps([str(p) for p in self._extra_input_dirs]),
+        )
         self._settings.setValue("output_dir", self._output_edit.text().strip())
         self._settings.setValue("folder_template", self._template_edit.text().strip())
         self._settings.setValue("unknown_folder", self._unknown_edit.text().strip())
@@ -1428,9 +1463,84 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ Helpers & Dynamic Filtering
     def _browse_input(self) -> None:
-        chosen = QFileDialog.getExistingDirectory(self, "Select Input Folder", self._input_edit.text())
+        chosen = QFileDialog.getExistingDirectory(self, "Select Primary Input Folder", self._input_edit.text())
         if chosen:
             self._input_edit.setText(chosen)
+
+    def _add_input_folder(self) -> None:
+        start_dir = str(self._extra_input_dirs[-1]) if self._extra_input_dirs else self._input_edit.text()
+        chosen = QFileDialog.getExistingDirectory(self, "Add Input Folder", start_dir)
+        if not chosen:
+            return
+        self.add_input_dir(Path(chosen))
+
+    def add_input_dir(self, folder: Path) -> None:
+        """Append an additional input folder cleanly without duplicating primary or existing rows."""
+        primary = self._input_edit.text().strip()
+        if not primary:
+            self._input_edit.setText(str(folder))
+            return
+        norm_new = os.path.normcase(os.path.abspath(str(folder)))
+        existing = {os.path.normcase(os.path.abspath(primary))}
+        existing.update(os.path.normcase(os.path.abspath(str(p))) for p in self._extra_input_dirs)
+        if norm_new in existing:
+            return
+        self._extra_input_dirs.append(folder)
+        self._refresh_extra_inputs_ui()
+
+    def remove_input_dir(self, folder: Path) -> None:
+        norm_rm = os.path.normcase(os.path.abspath(str(folder)))
+        self._extra_input_dirs = [
+            p for p in self._extra_input_dirs if os.path.normcase(os.path.abspath(str(p))) != norm_rm
+        ]
+        self._refresh_extra_inputs_ui()
+
+    def _collect_input_dirs(self) -> list[Path]:
+        dirs: list[Path] = []
+        seen: set[str] = set()
+        candidates: list[str] = []
+        primary = self._input_edit.text().strip()
+        if primary:
+            candidates.append(primary)
+        candidates.extend(str(p) for p in self._extra_input_dirs)
+        for raw in candidates:
+            if not raw.strip():
+                continue
+            key = os.path.normcase(os.path.abspath(raw))
+            if key not in seen:
+                seen.add(key)
+                dirs.append(Path(raw))
+        return dirs
+
+    def _refresh_extra_inputs_ui(self) -> None:
+        while self._extra_inputs_layout.count():
+            child = self._extra_inputs_layout.takeAt(0)
+            w = child.widget()
+            if w:
+                w.hide()
+                w.deleteLater()
+        if not self._extra_input_dirs:
+            self._extra_inputs_wrap.setVisible(False)
+            return
+        hdr = QLabel(f"Additional Input Folders ({len(self._extra_input_dirs)} queued):")
+        hdr.setObjectName("subheading")
+        hdr.setStyleSheet("font-size: 11px; font-weight: 600; border: none;")
+        self._extra_inputs_layout.addWidget(hdr)
+        for p in self._extra_input_dirs:
+            row_w = QWidget()
+            rl = QHBoxLayout(row_w)
+            rl.setContentsMargins(2, 1, 2, 1)
+            rl.setSpacing(8)
+            lbl = QLabel(str(p))
+            lbl.setStyleSheet("border: none; font-size: 12px;")
+            rm_btn = QPushButton("Remove")
+            rm_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            rm_btn.setStyleSheet("padding: 3px 10px; font-size: 11px;")
+            rm_btn.clicked.connect(lambda _chk=False, target=p: self.remove_input_dir(target))
+            rl.addWidget(lbl, stretch=1)
+            rl.addWidget(rm_btn)
+            self._extra_inputs_layout.addWidget(row_w)
+        self._extra_inputs_wrap.setVisible(True)
 
     def _browse_output(self) -> None:
         chosen = QFileDialog.getExistingDirectory(self, "Select Output Folder", self._output_edit.text())
@@ -1578,10 +1688,10 @@ class MainWindow(QMainWindow):
             self._start_plan(advance_to_preview=False)
 
     def _build_config(self) -> Optional[SortConfig]:
-        in_dir = Path(self._input_edit.text().strip())
+        in_dirs = self._collect_input_dirs()
         out_dir = Path(self._output_edit.text().strip())
-        if not in_dir.is_dir():
-            show_warning(self, "Invalid Input", "Please select a valid Input Folder.")
+        if not in_dirs or not all(d.is_dir() for d in in_dirs):
+            show_warning(self, "Invalid Input", "Please select valid Input Folder(s).")
             return None
         if not str(out_dir):
             show_warning(self, "Invalid Output", "Please select an Output Folder.")
@@ -1595,7 +1705,8 @@ class MainWindow(QMainWindow):
         d_from, d_to = self._timeline_card.selected_range()
         mode = OperationMode.MOVE if self._move_radio.isChecked() else OperationMode.COPY
         return SortConfig(
-            input_dir=in_dir,
+            input_dir=in_dirs[0],
+            input_dirs=in_dirs,
             output_dir=out_dir,
             recursive=self._recursive_chk.isChecked(),
             operation_mode=mode,
@@ -1616,9 +1727,17 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ Scan -> Step 2
     def _start_scan(self) -> None:
-        in_text = self._input_edit.text().strip()
-        if not in_text or not Path(in_text).is_dir():
+        in_dirs = self._collect_input_dirs()
+        if not in_dirs:
             show_warning(self, "Invalid Input", "Please select a valid Input Folder first.")
+            return
+        missing = [str(d) for d in in_dirs if not d.is_dir()]
+        if missing:
+            show_warning(
+                self,
+                "Invalid Input Folder",
+                "These input folders do not exist:\n" + "\n".join(missing),
+            )
             return
         if not self._output_edit.text().strip():
             show_warning(self, "Invalid Output", "Please select an Output Folder first.")
@@ -1631,11 +1750,13 @@ class MainWindow(QMainWindow):
         self._set_busy(True)
         self._progress_bar.setRange(0, 0)
         self._begin_op_timer("Scan", 0)
-        self._status_lbl.setText("Scanning input folder and reading camera metadata...")
-        self._log(f"Scanning {in_text}...")
+        self._status_lbl.setText(
+            f"Scanning {len(in_dirs)} input folder(s) and reading camera metadata..."
+        )
+        self._log("Scanning: " + "; ".join(str(d) for d in in_dirs))
 
         worker = _ScanWorker(
-            input_dir=Path(in_text),
+            input_dirs=in_dirs,
             output_dir=out_dir,
             recursive=self._recursive_chk.isChecked(),
             exiftool_path=self._exiftool_custom_path,
@@ -2219,12 +2340,12 @@ class MainWindow(QMainWindow):
         ).exec()
 
     def closeEvent(self, event) -> None:  # noqa: N802
-        if hasattr(self, "_media_preview"):
-            self._media_preview.release_media()
+        if hasattr(self, "_inline_preview"):
+            self._inline_preview.release_media()
         if self._exec_controller is not None:
-            self._exec_controller.request_stop()
+            self._exec_controller.stop()
         if self._plan_controller is not None:
-            self._plan_controller.request_stop()
+            self._plan_controller.stop()
         if self._worker is not None and self._worker.isRunning():
             self._worker.wait(1500)
         super().closeEvent(event)

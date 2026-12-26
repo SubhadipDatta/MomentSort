@@ -86,11 +86,12 @@ class ScannedFile:
     best_source: str = "No Date Found"
     gps_matches_best: bool = False
     sha256: str = ""
+    source_root: Optional[Path] = None
 
 
 @dataclass
 class ScanResult:
-    """Complete result of scanning the input folder."""
+    """Complete result of scanning one or more input folders."""
 
     input_dir: Path
     total_files_seen: int
@@ -107,6 +108,7 @@ class ScanResult:
     worker_peak: int = 1
     cpu_count: int = 1
     hardware_summary: str = ""
+    input_dirs: list[Path] = field(default_factory=list)
 
 
 @dataclass
@@ -149,7 +151,7 @@ class SortConfig:
     output_dir: Path
     recursive: bool = True
     operation_mode: OperationMode = OperationMode.COPY
-    folder_template: str = "{YYYY}/{MMMM}"
+    folder_template: str = "{YYYY}/{MM}-{MMMM}"
     unknown_folder: str = "Unknown_Date"
     included_extensions: list[str] = field(default_factory=list)
     ignore_patterns: list[str] = field(default_factory=list)
@@ -170,6 +172,19 @@ class SortConfig:
     include_undated: bool = True
     dry_run: bool = False
     preserve_timestamps: bool = True
+    input_dirs: list[Path] = field(default_factory=list)
+
+    @property
+    def effective_input_dirs(self) -> list[Path]:
+        raw = self.input_dirs if self.input_dirs else [self.input_dir]
+        out: list[Path] = []
+        seen: set[str] = set()
+        for d in raw:
+            key = str(d)
+            if key and key not in seen:
+                seen.add(key)
+                out.append(d)
+        return out
 
 
 @dataclass

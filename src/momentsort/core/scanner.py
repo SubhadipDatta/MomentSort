@@ -7,6 +7,7 @@ import os
 import threading
 import time
 from collections import Counter, deque
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
@@ -378,8 +379,40 @@ def _fast_walk_scandir(
     return seen
 
 
+def _norm_real_path(path: Path) -> str:
+    try:
+        resolved = str(path.resolve())
+    except OSError:
+        resolved = os.path.abspath(str(path))
+    return os.path.normcase(resolved)
+
+
+def _dedupe_input_roots(raw_dirs: Path | Sequence[Path], recursive: bool) -> list[Path]:
+    items = [raw_dirs] if isinstance(raw_dirs, Path) else list(raw_dirs)
+    unique: list[tuple[Path, str]] = []
+    seen_keys: set[str] = set()
+    for p in items:
+        if not p or not str(p).strip():
+            continue
+        norm = _norm_real_path(p)
+        if norm not in seen_keys:
+            seen_keys.add(norm)
+            unique.append((p, norm))
+    if not recursive or len(unique) <= 1:
+        return [p for p, _ in unique]
+
+    # Drop child folders that are already covered recursively by a parent input directory
+    unique.sort(key=lambda it: len(Path(it[1]).parts))
+    kept: list[Path] = []
+    for cand, _norm in unique:
+        if any(_is_subpath(cand, parent) for parent in kept):
+            continue
+        kept.append(cand)
+    return kept
+
+
 def scan_input_folder(
-    input_dir: Path,
+    input_dir: Path | Sequence[Path],
     output_dir: Optional[Path] = None,
     recursive: bool = True,
     ignore_patterns: Optional[list[str]] = None,
@@ -387,11 +420,18 @@ def scan_input_folder(
     progress_cb: Optional[Callable[[str, int, int], None]] = None,
     resource_manager: Optional[AdaptiveResourceManager] = None,
 ) -> ScanResult:
-    """Scan `input_dir` using adaptive multi-CPU concurrency and classify date tiers."""
+    """Scan one or more input folders using adaptive multi-CPU concurrency and classify date tiers."""
     from momentsort.core.resource_manager import AdaptiveResourceManager
 
-    if not input_dir.is_dir():
-        raise FileNotFoundError(f"Input folder does not exist: {input_dir}")
+    raw_list = [input_dir] if isinstance(input_dir, Path) else list(input_dir)
+    if not raw_list:
+        raise FileNotFoundError("Please specify at least one Input Folder.")
+    for d in raw_list:
+        if not d.is_dir():
+            raise FileNotFoundError(f"Input folder does not exist: {d}")
+
+    input_roots = _dedupe_input_roots(raw_list, recursive=recursive)
+    primary_root = input_roots[0]
 
     t_start = time.perf_counter()
     mgr = resource_manager or AdaptiveResourceManager()
@@ -401,28 +441,41 @@ def scan_input_folder(
     patterns = [p.strip().lower() for p in (ignore_patterns or []) if p.strip()]
     resolved_output = output_dir.resolve() if output_dir else None
 
-    candidate_entries: list[tuple[Path, int, float]] = []
+    all_candidates: list[tuple[Path, int, float, Path]] = []
     ignored_files: list[Path] = []
+    seen_real_files: set[str] = set()
+    total_seen = 0
 
     if progress_cb:
+        noun = "folder" if len(input_roots) == 1 else f"{len(input_roots)} folders"
         progress_cb(
-            f"Scanning folders ({walk_alloc.workers}/{hw_snap.cpu_count} CPU threads)...",
+            f"Scanning {noun} ({walk_alloc.workers}/{hw_snap.cpu_count} CPU threads)...",
             0,
             0,
         )
 
-    total_seen = _fast_walk_scandir(
-        root_dir=input_dir,
-        input_dir=input_dir,
-        resolved_output=resolved_output,
-        patterns=patterns,
-        recursive=recursive,
-        candidate_entries=candidate_entries,
-        ignored_files=ignored_files,
-        scan_workers=walk_alloc.workers,
-    )
+    for root in input_roots:
+        root_entries: list[tuple[Path, int, float]] = []
+        root_ignored: list[Path] = []
+        seen_here = _fast_walk_scandir(
+            root_dir=root,
+            input_dir=root,
+            resolved_output=resolved_output,
+            patterns=patterns,
+            recursive=recursive,
+            candidate_entries=root_entries,
+            ignored_files=root_ignored,
+            scan_workers=walk_alloc.workers,
+        )
+        total_seen += seen_here
+        for p, sz, mt in root_entries:
+            rk = _norm_real_path(p)
+            if rk not in seen_real_files:
+                seen_real_files.add(rk)
+                all_candidates.append((p, sz, mt, root))
+        ignored_files.extend(root_ignored)
 
-    candidate_paths = [p for p, _sz, _mt in candidate_entries]
+    candidate_paths = [p for p, _sz, _mt, _rt in all_candidates]
     ext_counts: Counter[str] = Counter()
     for p in candidate_paths:
         ext = p.suffix.lstrip(".").lower() or "(no_ext)"
@@ -456,7 +509,7 @@ def scan_input_folder(
         hash_idx = load_latest_hash_index(output_dir)
 
     scanned_files: list[ScannedFile] = []
-    for p, size, mtime_ts in candidate_entries:
+    for p, size, mtime_ts, src_root in all_candidates:
         meta_dates = dates_map.get(p, {})
         fn_date = parse_date_from_filename(p.name)
         gps_dt = gps_map.get(p)
@@ -466,13 +519,13 @@ def scan_input_folder(
         if hash_idx is not None and hash_idx.roots:
             from momentsort.core.hash_index import lookup_cached_hashes
 
-            _e, s_hex = lookup_cached_hashes(hash_idx, input_dir, p)
+            _e, s_hex = lookup_cached_hashes(hash_idx, src_root, p)
             if s_hex:
                 cached_sha = s_hex
         scanned_files.append(
             ScannedFile(
                 path=p,
-                relative_path=p.relative_to(input_dir),
+                relative_path=p.relative_to(src_root),
                 extension=ext,
                 size_bytes=size,
                 mtime=datetime.fromtimestamp(mtime_ts),
@@ -484,6 +537,7 @@ def scan_input_folder(
                 best_source=best_src,
                 gps_matches_best=gps_match,
                 sha256=cached_sha,
+                source_root=src_root,
             )
         )
 
@@ -500,7 +554,8 @@ def scan_input_folder(
     )
 
     return ScanResult(
-        input_dir=input_dir,
+        input_dir=primary_root,
+        input_dirs=input_roots,
         total_files_seen=total_seen,
         ignored_files=ignored_files,
         extension_counts=sorted_ext_counts,

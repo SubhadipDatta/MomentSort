@@ -11,7 +11,8 @@ from typing import Optional
 FILENAME_TAG_KEY = "__FILENAME__"
 
 FOLDER_PRESETS: dict[str, str] = {
-    "Year / Month Name (2026/June) — Default": "{YYYY}/{MMMM}",
+    "Year / Number-Month (2026/06-June) — Default": "{YYYY}/{MM}-{MMMM}",
+    "Year / Month Name (2026/June)": "{YYYY}/{MMMM}",
     "Year / Month Number (2026/01)": "{YYYY}/{MM}",
     "Year / Short Month (2026/Jun)": "{YYYY}/{MMM}",
     "Year / Number - Month (2026/06 - June)": "{YYYY}/{MM} - {MMMM}",

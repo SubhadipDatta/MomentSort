@@ -21,8 +21,8 @@ from PySide6.QtWidgets import (
 
 _SLIDES = [
     (
-        "1. Pick Folders & Clean Year / Month Layout",
-        "Choose where messy photos & videos live and where they should be organized (default: 2026/June). "
+        "1. Pick One or Multiple Input Folders",
+        "Add one or multiple unsorted folders (plus their nested subfolders) alongside your Output archive (default: 2026/06-June). "
         "Test Mode simulates everything safely without modifying any files.",
     ),
     (

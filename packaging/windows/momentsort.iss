@@ -1,6 +1,6 @@
 ; Inno Setup Script for MomentSort (Windows 10/11 x64)
 #define MyAppName "MomentSort"
-#define MyAppVersion "0.5.3"
+#define MyAppVersion "0.5.4"
 #define MyAppPublisher "Subhadip Datta & Antigravity"
 #define MyAppURL "https://github.com/SubhadipDatta/MomentSort"
 #define MyAppExeName "MomentSort.exe"

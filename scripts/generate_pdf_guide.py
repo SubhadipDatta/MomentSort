@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 
 from PySide6.QtCore import QMarginsF, QSizeF
 from PySide6.QtGui import QPageLayout, QPageSize, QPdfWriter, QTextDocument
 from PySide6.QtWidgets import QApplication
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from momentsort import __version__  # noqa: E402
 
 
 def generate_pdf_guide(repo_root: Path) -> Path:
@@ -93,7 +97,7 @@ def generate_pdf_guide(repo_root: Path) -> Path:
             <td style="border:none; vertical-align:middle;">
               <h1>MomentSort — User Guide</h1>
               <div style="color:#54615b; font-size:10.5pt;">
-                Modern Photo &amp; Video Organizer • Version 0.3.0 • Subhadip Datta &amp; Antigravity
+                Modern Photo &amp; Video Organizer • Version {__version__} • Subhadip Datta &amp; Antigravity
               </div>
             </td>
           </tr>
@@ -110,17 +114,19 @@ def generate_pdf_guide(repo_root: Path) -> Path:
 
       <h2>2. Step-by-Step Workflow</h2>
 
-      <h3>1. Folders &amp; Output Layout</h3>
+      <h3>1. Multiple Input Folders &amp; Output Layout</h3>
       <ul>
-        <li><b>Input &amp; Output Folders:</b> Pick your source folder and destination archive. MomentSort safely checks existing files already in Output via fast edge-fingerprinting and SHA-256 verification.</li>
-        <li><b>Copy vs. Move:</b> <i>Copy</i> copies full file bytes with original metadata intact. <i>Move</i> performs instant O(1) atomic moves on the same drive or verified multi-threaded transfers across drives.</li>
-        <li><b>Test Mode (Dry Run):</b> Simulates the entire run without touching any file on disk.</li>
+        <li><b>Multi-Folder Input (+ Add Folder):</b> Add one or multiple source folders (each scanned recursively across nested subfolders). Overlapping nested folders are automatically deduplicated.</li>
+        <li><b>Output Merge &amp; Cached Hash Metadata:</b> Existing files in Output and all active inputs are verified against previous run snapshots (<code>.momentsort_logs/momentsort_index_*.json</code>) plus 64 KB edge-fingerprints and SHA-256 hashes — detecting identical duplicates even across separate input drives or filenames.</li>
+        <li><b>Copy vs. Move:</b> <i>Copy</i> keeps originals untouched with full metadata intact. <i>Move</i> performs instant O(1) atomic moves on the same drive or storage-tuned parallel transfers across drives.</li>
+        <li><b>Test Mode (Dry Run):</b> Simulates the entire run cleanly without creating folders or writing files.</li>
       </ul>
 
       <h3>Controlling Folder Names (Examples)</h3>
       <table>
         <tr><th>Pattern</th><th>Result Example</th><th>Notes</th></tr>
-        <tr><td><code>{{YYYY}}/{{MMMM}}</code></td><td><code>2026/June</code></td><td><b>Default</b> — Clean full month name folder</td></tr>
+        <tr><td><code>{{YYYY}}/{{MM}}-{{MMMM}}</code></td><td><code>2026/06-June</code></td><td><b>Default</b> — Chronological month number + full name</td></tr>
+        <tr><td><code>{{YYYY}}/{{MMMM}}</code></td><td><code>2026/June</code></td><td>Full month name folder</td></tr>
         <tr><td><code>{{YYYY}}/{{MM}}</code></td><td><code>2026/06</code></td><td>Numeric 2-digit month folder</td></tr>
         <tr><td><code>{{YYYY}}/{{MMM}}</code></td><td><code>2026/Jun</code></td><td>3-letter abbreviated month name</td></tr>
         <tr><td><code>{{YYYY}}/{{MM}} - {{MMMM}}</code></td><td><code>2026/06 - June</code></td><td>Chronological number + month name</td></tr>
@@ -128,24 +134,24 @@ def generate_pdf_guide(repo_root: Path) -> Path:
         <tr><td><code>{{YYYY}}/{{MMMM}}/{{DD}}</code></td><td><code>2026/June/25</code></td><td>Adds day subfolders</td></tr>
       </table>
 
-      <h3>2. Filter, Timeline &amp; Camera Date Breakdown</h3>
+      <h3>2. Filter, Hotel-Booking Calendar &amp; Camera Date Breakdown</h3>
       <ul>
         <li><b>Capture Date Waterfall:</b> MomentSort prioritizes <b>Camera Date Taken</b> first (with GPS date verification). Only files lacking Camera Date Taken appear under fallback tiers (<i>Date Created</i>, <i>Filename Date</i>, or <i>File Modified Date</i>). Uncheck any fallback tier to exclude those files.</li>
-        <li><b>Timeline Date Range Slider:</b> Drag the left and right handles across the histogram to extract memories from a specific date span.</li>
-        <li><b>Dynamic Junk Detection:</b> Screenshots, mobile trash (<code>.trush</code>, <code>.trashed</code>), and system caches only appear when detected in your folder.</li>
+        <li><b>Hotel-Booking Calendar &amp; Timeline:</b> Drag timeline handles or click <b>Select Dates (Calendar)</b> to click Start &amp; End dates visually or type <code>YYYY-MM-DD</code> dates directly into the header inputs.</li>
+        <li><b>Dynamic Junk Detection:</b> Screenshots, mobile trash (<code>.trush</code>, <code>.trashed</code>), and system caches only appear when detected in your folders.</li>
       </ul>
 
-      <h3>3. Preview Cards &amp; Inline Media Player</h3>
+      <h3>3. Parallel Preview Cards &amp; Inline Media Player</h3>
       <p>
-        Filter by <b>All</b>, <b>Photos</b>, <b>Videos</b>, <b>Identical</b>, or <b>Conflicts</b>.
-        Check or uncheck individual file cards, and click any card to preview photos or play videos inside the app.
+        Filter by <b>All</b>, <b>Photos</b>, <b>Videos</b>, <b>File Modified</b>, <b>Identical</b>, or <b>Conflicts</b>.
+        Pause or cancel preview building anytime, inspect photos or play videos directly inside the app, and review exact duplicates or conflicts cleanly.
       </p>
 
-      <h3>4. Organize Rules &amp; Graphical Summary</h3>
+      <h3>4. Organize Rules, Pause/Stop &amp; Graphical Summary</h3>
       <div class="callout">
-        Select stacked action cards for same-name conflicts (Compare Side-by-Side, Overwrite, Skip, Keep Both)
-        and identical SHA-256 matches (Auto-Skip Identical, Send to Review, Overwrite).
-        Review the interactive donut chart, date span, and breakdown bars before running.
+        Choose stacked cards for different-content same-name conflicts (Compare Side-by-Side, Overwrite, Skip, Keep Both)
+        and identical SHA-256 duplicates (Auto-Skip, Skip &amp; Delete Input Duplicate, Send to Review, Overwrite).
+        MomentSort creates folders just-in-time (zero empty folders on Pause or Stop) and finishes with a modern interactive graphical summary.
       </div>
     </body>
     </html>

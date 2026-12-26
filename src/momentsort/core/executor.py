@@ -114,16 +114,35 @@ def _choose_transfer_strategy(
     resource_manager: AdaptiveResourceManager,
     max_workers: Optional[int],
 ):
-    """Build storage-aware transfer strategy based on Copy vs Move and Input/Output media."""
-    from momentsort.core.resource_manager import plan_transfer_strategy
+    """Build storage-aware transfer strategy across active Input directory(ies) and Output."""
+    from dataclasses import replace
+
+    from momentsort.core.resource_manager import TransferStrategy, plan_transfer_strategy
 
     cpu_workers = resource_manager.plan_allocation("transfer", max(1, len(work_items))).workers
     is_move = config.operation_mode == OperationMode.MOVE
-    strategy = plan_transfer_strategy(config.input_dir, config.output_dir, is_move, cpu_workers)
+    roots = list(
+        dict.fromkeys((it.source_file.source_root or config.input_dir) for it in work_items)
+    ) or config.effective_input_dirs
+
+    strategy = plan_transfer_strategy(roots[0], config.output_dir, is_move, cpu_workers)
+    for extra_root in roots[1:]:
+        sub = plan_transfer_strategy(extra_root, config.output_dir, is_move, cpu_workers)
+        strategy = TransferStrategy(
+            src_profile=sub.src_profile
+            if sub.src_profile.ideal_workers < strategy.src_profile.ideal_workers
+            else strategy.src_profile,
+            dst_profile=strategy.dst_profile,
+            same_volume=strategy.same_volume and sub.same_volume,
+            is_move=is_move,
+            initial_workers=min(strategy.initial_workers, sub.initial_workers),
+            min_workers=min(strategy.min_workers, sub.min_workers),
+            max_workers=min(strategy.max_workers, sub.max_workers),
+            buffer_bytes=min(strategy.buffer_bytes, sub.buffer_bytes),
+            summary_label=f"{'Move' if is_move else 'Copy'}: {len(roots)} Input Folders → {strategy.dst_profile.label}",
+        )
     if max_workers is not None:
         forced = max(1, max_workers)
-        from dataclasses import replace
-
         strategy = replace(
             strategy,
             initial_workers=forced,
@@ -429,8 +448,9 @@ def execute_sort_plan(
                         hash_idx, config.output_dir, it.dest_path, sha256=it.source_file.sha256
                     )
                     if it.source_file.path.exists():
+                        src_root = it.source_file.source_root or config.input_dir
                         update_hash_entry(
-                            hash_idx, config.input_dir, it.source_file.path, sha256=it.source_file.sha256
+                            hash_idx, src_root, it.source_file.path, sha256=it.source_file.sha256
                         )
             save_timestamped_hash_index(config.output_dir, hash_idx)
         except OSError:

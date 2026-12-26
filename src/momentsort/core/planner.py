@@ -102,12 +102,51 @@ def next_available_name(dest_path: Path, reserved: set[Path]) -> Path:
         counter += 1
 
 
-def _root_for_path(p: Path, input_dir: Path, output_dir: Path) -> Path:
+def _root_for_path(p: Path, input_roots: list[Path], output_dir: Path) -> Path:
     try:
-        p.resolve().relative_to(output_dir.resolve())
-        return output_dir
-    except Exception:
-        return input_dir
+        rp = p.resolve()
+        try:
+            rp.relative_to(output_dir.resolve())
+            return output_dir
+        except Exception:
+            pass
+        for root in input_roots:
+            try:
+                rp.relative_to(root.resolve())
+                return root
+            except Exception:
+                continue
+    except OSError:
+        pass
+    return input_roots[0] if input_roots else output_dir
+
+
+def _index_output_existing_sizes(output_dir: Path, needed_sizes: set[int]) -> dict[int, list[Path]]:
+    """Fast os.scandir pass on `output_dir` collecting only files matching incoming non-zero sizes."""
+    matches: dict[int, list[Path]] = {}
+    if not needed_sizes or not output_dir.is_dir():
+        return matches
+    stack = [output_dir]
+    while stack:
+        cur = stack.pop()
+        if cur.name == ".momentsort_logs":
+            continue
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    if entry.is_dir(follow_symlinks=False):
+                        if entry.name != ".momentsort_logs":
+                            stack.append(Path(entry.path))
+                    elif entry.is_file(follow_symlinks=False):
+                        try:
+                            sz = entry.stat(follow_symlinks=False).st_size
+                        except OSError:
+                            continue
+                        if sz in needed_sizes:
+                            matches.setdefault(sz, []).append(Path(entry.path))
+        except OSError:
+            continue
+    return matches
 
 
 def build_sort_plan(
@@ -194,17 +233,65 @@ def build_sort_plan(
 
     edge_cache: dict[Path, bytes] = {}
     hash_cache: dict[Path, str] = {}
+    input_roots = config.effective_input_dirs
     hash_index = load_latest_hash_index(config.output_dir)
 
     # Seed caches immediately from attached ScannedFile hashes and prior timestamped JSON index
+    incoming_sizes: dict[int, list[Path]] = {}
     for f, _dt, _ds, _td, _dp in resolved_candidates:
         if f.sha256:
             hash_cache[f.path] = f.sha256
+        if f.size_bytes > 0:
+            incoming_sizes.setdefault(f.size_bytes, []).append(f.path)
+
+    # Cross-directory & existing-Output metadata reuse:
+    # Check previous run metadata (`momentsort_index_*.json`) + existing Output files matching incoming sizes
+    output_cached_by_sha: dict[str, Path] = {}
+    out_root_key = os.path.normcase(str(config.output_dir.resolve())) if config.output_dir.exists() else ""
+    out_bucket = hash_index.roots.get(out_root_key, {}) if out_root_key else {}
+    needed_sizes = set(incoming_sizes.keys())
+
+    for rel_k, ent in list(out_bucket.items()):
+        if ent.size <= 0 or ent.size not in needed_sizes:
+            continue
+        out_file = config.output_dir / Path(rel_k)
+        try:
+            st = out_file.stat()
+            if st.st_size == ent.size and st.st_mtime_ns == ent.mtime_ns:
+                if ent.edge_hex:
+                    edge_cache[out_file] = bytes.fromhex(ent.edge_hex)
+                if ent.sha256:
+                    hash_cache[out_file] = ent.sha256
+                    output_cached_by_sha.setdefault(ent.sha256, out_file)
+                continue
+        except OSError:
+            pass
+
+    # Scan existing Output files matching any incoming non-zero size (covers pre-existing/non-indexed archives)
+    out_disk_by_size = _index_output_existing_sizes(config.output_dir, needed_sizes)
+    for sz, plist in out_disk_by_size.items():
+        inc_paths = incoming_sizes.get(sz, [])
+        for op in plist:
+            for ip in inc_paths:
+                if ip != op:
+                    edge_paths.add(ip)
+                    edge_paths.add(op)
+                    same_size_pairs.append((ip, op))
+
+    # Also detect identical files across DIFFERENT input directories/subfolders (even with different names!)
+    for sz, plist in incoming_sizes.items():
+        if len(plist) >= 2:
+            anchor = plist[0]
+            edge_paths.add(anchor)
+            for other in plist[1:]:
+                if other != anchor:
+                    edge_paths.add(other)
+                    same_size_pairs.append((other, anchor))
 
     all_candidate_paths = edge_paths | conflict_hash_paths
     cached_hits = 0
     for p in all_candidate_paths:
-        root_dir = _root_for_path(p, config.input_dir, config.output_dir)
+        root_dir = _root_for_path(p, input_roots, config.output_dir)
         e_cached, s_cached = lookup_cached_hashes(hash_index, root_dir, p)
         if e_cached is not None and p in edge_paths:
             edge_cache[p] = e_cached
@@ -234,7 +321,7 @@ def build_sort_plan(
                     edge_cache[p] = edge_val
                     update_hash_entry(
                         hash_index,
-                        _root_for_path(p, config.input_dir, config.output_dir),
+                        _root_for_path(p, input_roots, config.output_dir),
                         p,
                         edge_bytes=edge_val,
                     )
@@ -289,7 +376,7 @@ def build_sort_plan(
                     hash_cache[p] = sha_val
                     update_hash_entry(
                         hash_index,
-                        _root_for_path(p, config.input_dir, config.output_dir),
+                        _root_for_path(p, input_roots, config.output_dir),
                         p,
                         sha256=sha_val,
                     )
@@ -316,6 +403,13 @@ def build_sort_plan(
     plan: list[SortPlanItem] = []
     planned_targets: dict[Path, ScannedFile] = {}
     reserved_paths: set[Path] = set()
+    # Map non-zero content SHA-256 -> authoritative destination/existing path (catches cross-folder identical twins)
+    seen_sha_locations: dict[str, Path] = {}
+    for sha_hex, op in output_cached_by_sha.items():
+        seen_sha_locations.setdefault(sha_hex, op)
+    for op in (p for plist in out_disk_by_size.values() for p in plist):
+        if op in hash_cache and hash_cache[op]:
+            seen_sha_locations.setdefault(hash_cache[op], op)
 
     def _get_edge(p: Path) -> bytes:
         if p not in edge_cache:
@@ -356,6 +450,74 @@ def build_sort_plan(
 
         disk_exists = dest_path.exists()
         batch_existing = planned_targets.get(dest_path)
+
+        # Cross-directory / existing-Output exact SHA-256 duplicate check (even under different filenames!)
+        dup_location: Optional[Path] = None
+        if not disk_exists and batch_existing is None and f.size_bytes > 0 and f.path in hash_cache:
+            inc_sha = hash_cache[f.path]
+            existing_loc = seen_sha_locations.get(inc_sha)
+            if existing_loc is not None and existing_loc != f.path:
+                dup_location = existing_loc
+            else:
+                seen_sha_locations[inc_sha] = dest_path
+
+        if dup_location is not None:
+            inc_sha = hash_cache[f.path]
+            if config.exact_match_policy == ExactMatchPolicy.AUTO_SKIP:
+                plan.append(
+                    SortPlanItem(
+                        source_file=f,
+                        target_dir=target_dir,
+                        dest_path=dup_location,
+                        action="skip_identical",
+                        resolved_date=resolved_dt,
+                        date_source=date_source,
+                    )
+                )
+                continue
+            if config.exact_match_policy == ExactMatchPolicy.DELETE_SOURCE_DUPLICATE:
+                plan.append(
+                    SortPlanItem(
+                        source_file=f,
+                        target_dir=target_dir,
+                        dest_path=dup_location,
+                        action="delete_duplicate",
+                        resolved_date=resolved_dt,
+                        date_source=date_source,
+                    )
+                )
+                continue
+            if config.exact_match_policy == ExactMatchPolicy.SEND_TO_REVIEW:
+                try:
+                    d_st = dup_location.stat()
+                    d_sz, d_mt = d_st.st_size, datetime.fromtimestamp(d_st.st_mtime)
+                except OSError:
+                    d_sz, d_mt = f.size_bytes, f.mtime
+                conflict = ConflictItem(
+                    source_file=f,
+                    dest_path=dup_location,
+                    same_sha256=True,
+                    source_sha256=inc_sha,
+                    dest_sha256=inc_sha,
+                    source_size=f.size_bytes,
+                    dest_size=d_sz,
+                    source_mtime=f.mtime,
+                    dest_mtime=d_mt,
+                    resolved_date=resolved_dt,
+                    date_source=date_source,
+                )
+                plan.append(
+                    SortPlanItem(
+                        source_file=f,
+                        target_dir=target_dir,
+                        dest_path=dest_path,
+                        action="conflict_pending",
+                        resolved_date=resolved_dt,
+                        date_source=date_source,
+                        conflict=conflict,
+                    )
+                )
+                continue
 
         if not disk_exists and batch_existing is None:
             planned_targets[dest_path] = f

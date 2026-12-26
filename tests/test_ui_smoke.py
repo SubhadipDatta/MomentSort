@@ -114,7 +114,15 @@ def test_momentsort_ui_workflow_dynamic_junk_and_tour(tmp_path: Path):
     )
 
     out_dir = tmp_path / "out"
+    extra_in = tmp_path / "extra_card"
+    extra_in.mkdir()
     win._input_edit.setText(str(tmp_path))
+    win.add_input_dir(extra_in)
+    assert win._collect_input_dirs() == [tmp_path, extra_in]
+    assert win._extra_inputs_wrap.isHidden() is False
+    win.remove_input_dir(extra_in)
+    assert win._collect_input_dirs() == [tmp_path]
+    assert win._extra_inputs_wrap.isHidden() is True
     win._output_edit.setText(str(out_dir))
     win._on_scan_finished(scan_res)
 
