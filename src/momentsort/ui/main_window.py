@@ -6,6 +6,7 @@ import ctypes
 import json
 import os
 import threading
+import time
 from datetime import date
 from pathlib import Path
 from typing import Optional
@@ -83,6 +84,15 @@ from momentsort.ui.widgets.summary_chart import OrganizeSummaryDashboard
 from momentsort.ui.widgets.timeline_bar import TimelineRangeWidget
 from momentsort.ui.widgets.titlebar import ModernTitleBar
 from momentsort.ui.widgets.tour_overlay import TourOverlay, TourStep
+
+
+def _format_duration(seconds: float) -> str:
+    secs = max(0, int(round(seconds)))
+    mins, rem_s = divmod(secs, 60)
+    hrs, rem_m = divmod(mins, 60)
+    if hrs > 0:
+        return f"{hrs}:{rem_m:02d}:{rem_s:02d}"
+    return f"{rem_m:02d}:{rem_s:02d}"
 
 
 class _ScanWorker(QThread):
@@ -210,6 +220,16 @@ class MainWindow(QMainWindow):
         self._exec_controller: Optional[ExecutionController] = None
         self._tour: Optional[TourOverlay] = None
         self._win32_snap_applied = False
+
+        self._op_start_ts: Optional[float] = None
+        self._op_paused_total: float = 0.0
+        self._op_pause_start: Optional[float] = None
+        self._op_done: int = 0
+        self._op_total: int = 0
+        self._op_label: str = ""
+        self._op_timer = QTimer(self)
+        self._op_timer.setInterval(1000)
+        self._op_timer.timeout.connect(self._refresh_op_timer_label)
 
         self._popover_menu = self._build_popover_menu()
         self._build_ui()
@@ -382,16 +402,20 @@ class MainWindow(QMainWindow):
         lay.setSpacing(10)
         self._status_lbl = QLabel("Select Input and Output folders to begin.")
         self._status_lbl.setObjectName("subheading")
+        self._timer_lbl = QLabel("")
+        self._timer_lbl.setObjectName("badgeInfo")
+        self._timer_lbl.setVisible(False)
         self._perf_btn = QPushButton("Engine: Auto ≥70%")
         self._perf_btn.setObjectName("perfPill")
         self._perf_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._perf_btn.clicked.connect(self._open_performance_dialog)
         self._progress_bar = QProgressBar()
-        self._progress_bar.setFixedWidth(220)
+        self._progress_bar.setFixedWidth(210)
         self._progress_bar.setValue(0)
         grip = QSizeGrip(self)
         grip.setFixedSize(16, 16)
         lay.addWidget(self._status_lbl, stretch=1)
+        lay.addWidget(self._timer_lbl)
         lay.addWidget(self._perf_btn)
         lay.addWidget(self._progress_bar)
         lay.addWidget(grip, alignment=Qt.AlignmentFlag.AlignBottom)
@@ -1141,6 +1165,69 @@ class MainWindow(QMainWindow):
             f"GPU: {gpu_tip}\nClick to configure concurrency policy."
         )
 
+    def _active_op_elapsed(self) -> float:
+        if self._op_start_ts is None:
+            return 0.0
+        now = time.monotonic()
+        paused_cur = (now - self._op_pause_start) if self._op_pause_start is not None else 0.0
+        return max(0.0, now - self._op_start_ts - self._op_paused_total - paused_cur)
+
+    def _begin_op_timer(self, label: str, total: int = 0) -> None:
+        self._op_label = label
+        self._op_start_ts = time.monotonic()
+        self._op_paused_total = 0.0
+        self._op_pause_start = None
+        self._op_done = 0
+        self._op_total = max(0, total)
+        self._timer_lbl.setVisible(True)
+        self._refresh_op_timer_label()
+        self._op_timer.start()
+
+    def _update_op_timer_progress(self, done: int, total: int) -> None:
+        self._op_done = max(0, done)
+        if total > 0:
+            self._op_total = total
+        self._refresh_op_timer_label()
+
+    def _pause_op_timer(self) -> None:
+        if self._op_pause_start is None:
+            self._op_pause_start = time.monotonic()
+            self._refresh_op_timer_label()
+
+    def _resume_op_timer(self) -> None:
+        if self._op_pause_start is not None:
+            self._op_paused_total += max(0.0, time.monotonic() - self._op_pause_start)
+            self._op_pause_start = None
+            self._refresh_op_timer_label()
+
+    def _finish_op_timer(self, stopped: bool = False) -> str:
+        elapsed = self._active_op_elapsed()
+        self._op_timer.stop()
+        self._op_start_ts = None
+        self._op_pause_start = None
+        txt = _format_duration(elapsed)
+        if self._op_label:
+            verb = "Stopped" if stopped else "Done"
+            self._timer_lbl.setText(f"{self._op_label}: {verb} in {txt}")
+            self._timer_lbl.setVisible(True)
+        return txt
+
+    def _refresh_op_timer_label(self) -> None:
+        if self._op_start_ts is None:
+            return
+        elapsed = self._active_op_elapsed()
+        el_str = _format_duration(elapsed)
+        if self._op_pause_start is not None:
+            self._timer_lbl.setText(f"Paused • Elapsed {el_str}")
+            return
+        eta_txt = ""
+        if self._op_total > 0 and self._op_done >= 3 and self._op_done < self._op_total and elapsed >= 1.0:
+            rem_sec = elapsed * (self._op_total - self._op_done) / self._op_done
+            eta_txt = f"  •  ETA ~{_format_duration(rem_sec)}"
+        elif self._op_total > 0:
+            eta_txt = "  •  ETA estimating..."
+        self._timer_lbl.setText(f"{self._op_label}: {el_str}{eta_txt}")
+
     def _open_performance_dialog(self) -> None:
         dlg = PerformanceDialog(self._resource_manager, parent=self)
         dlg.modeChanged.connect(lambda val: self._settings.setValue("performance_mode", val))
@@ -1502,6 +1589,7 @@ class MainWindow(QMainWindow):
         self._last_summary = None
         self._set_busy(True)
         self._progress_bar.setRange(0, 0)
+        self._begin_op_timer("Scan", 0)
         self._status_lbl.setText("Scanning input folder and reading camera metadata...")
         self._log(f"Scanning {in_text}...")
 
@@ -1520,6 +1608,7 @@ class MainWindow(QMainWindow):
 
     def _on_scan_progress(self, msg: str, done: int, total: int) -> None:
         self._status_lbl.setText(msg)
+        self._update_op_timer_progress(done, total)
         if total > 0:
             self._progress_bar.setRange(0, total)
             self._progress_bar.setValue(done)
@@ -1529,6 +1618,7 @@ class MainWindow(QMainWindow):
         self._exiftool_version = result.exiftool_version
         self._progress_bar.setRange(0, 100)
         self._progress_bar.setValue(100)
+        scan_elapsed = self._finish_op_timer(stopped=False)
 
         ext_items: list[tuple[str, str, bool]] = [
             (ext, f"{ext.upper()} ({count})", ext in COMMON_MEDIA_EXTENSIONS)
@@ -1669,6 +1759,7 @@ class MainWindow(QMainWindow):
         self._set_busy(True)
         self._progress_bar.setRange(0, max(1, len(self._scan_result.files)))
         self._progress_bar.setValue(0)
+        self._begin_op_timer("Preview", len(self._scan_result.files))
         self._status_lbl.setText("Checking existing files via fast fingerprint + SHA-256...")
 
         worker = _PlanWorker(self._scan_result.files, config, self._resource_manager)
@@ -1679,10 +1770,12 @@ class MainWindow(QMainWindow):
         worker.start()
 
     def _on_plan_progress(self, done: int, total: int) -> None:
+        self._update_op_timer_progress(done, total)
         self._progress_bar.setRange(0, max(1, total))
         self._progress_bar.setValue(done)
 
     def _on_plan_finished(self, plan: list[SortPlanItem]) -> None:
+        self._finish_op_timer(stopped=False)
         prev_included = {it.source_file.path: it.included for it in self._plan}
         for it in plan:
             if it.source_file.path in prev_included:
@@ -1898,11 +1991,21 @@ class MainWindow(QMainWindow):
                 if reply != QMessageBox.StandardButton.Yes:
                     return
 
+        from momentsort.core.resource_manager import plan_transfer_strategy
+
         self._exec_controller = ExecutionController()
         self._set_busy(True, executing=True)
         self._progress_bar.setRange(0, max(1, len(self._plan)))
         self._progress_bar.setValue(0)
-        self._status_lbl.setText("Organizing files...")
+        self._begin_op_timer("Transfer", len(self._plan))
+        strat = plan_transfer_strategy(
+            config.input_dir,
+            config.output_dir,
+            config.operation_mode == OperationMode.MOVE,
+            self._resource_manager.plan_allocation("transfer", len(self._plan)).workers,
+        )
+        self._status_lbl.setText(f"{strat.summary_label} — Starting...")
+        self._log(f"Storage strategy: {strat.summary_label} ({strat.initial_workers}-{strat.max_workers} streams)")
 
         worker = _ExecuteWorker(self._plan, config, self._resource_manager, self._exec_controller)
         worker.progress.connect(self._on_exec_progress)
@@ -1916,12 +2019,14 @@ class MainWindow(QMainWindow):
             return
         if self._exec_controller.is_paused:
             self._exec_controller.resume()
+            self._resume_op_timer()
             self._pause_btn.setText("Pause")
             self._pause_btn.setObjectName("")
             self._status_lbl.setText("Resumed file organization...")
             self._log("Resumed execution.")
         else:
             self._exec_controller.pause()
+            self._pause_op_timer()
             self._pause_btn.setText("Resume Sorting")
             self._pause_btn.setObjectName("primary")
             self._status_lbl.setText(
@@ -1942,6 +2047,7 @@ class MainWindow(QMainWindow):
         self._log("Stop requested — finishing active transfers safely...")
 
     def _on_exec_progress(self, done: int, total: int, msg: str) -> None:
+        self._update_op_timer_progress(done, total)
         self._progress_bar.setRange(0, max(1, total))
         self._progress_bar.setValue(done)
         if self._exec_controller and self._exec_controller.is_paused:
@@ -1952,6 +2058,7 @@ class MainWindow(QMainWindow):
             self._status_lbl.setText(f"[{done}/{total}] {msg}")
 
     def _on_exec_finished(self, summary: ExecutionSummary) -> None:
+        total_elapsed = self._finish_op_timer(stopped=summary.stopped)
         self._last_summary = summary
         self._exec_controller = None
         self._set_busy(False, executing=False)
@@ -2001,7 +2108,8 @@ class MainWindow(QMainWindow):
             f"• Skipped (Identical SHA-256): {summary.skipped_identical}\n"
             f"• Deleted Input Duplicates (SHA-256): {summary.deleted_duplicates}\n"
             f"• Skipped / Deselected: {summary.skipped_conflict}\n"
-            f"• Errors: {len(summary.errors)}"
+            f"• Errors: {len(summary.errors)}\n"
+            f"• Total Time: {total_elapsed}"
         )
         if summary.stopped:
             msg += (
@@ -2023,6 +2131,7 @@ class MainWindow(QMainWindow):
         )
 
     def _on_worker_error(self, err: str) -> None:
+        self._finish_op_timer(stopped=True)
         self._exec_controller = None
         self._set_busy(False, executing=False)
         self._progress_bar.setRange(0, 100)

@@ -22,7 +22,7 @@ from momentsort.core.scanner import compute_tier_summaries
 from momentsort.ui.about_dialog import AboutDialog
 from momentsort.ui.conflict_dialog import ConflictReviewDialog
 from momentsort.ui.guide_dialog import GuideDialog
-from momentsort.ui.main_window import MainWindow
+from momentsort.ui.main_window import MainWindow, _format_duration
 from momentsort.ui.performance_dialog import PerformanceDialog
 
 
@@ -56,6 +56,13 @@ def test_momentsort_ui_workflow_dynamic_junk_and_tour(tmp_path: Path):
     assert "CPUs" in perf._alloc_lbl.text()
     perf.close()
     assert "CPUs" in win._perf_btn.text()
+    assert _format_duration(65) == "01:05"
+    assert _format_duration(3661) == "1:01:01"
+    win._begin_op_timer("Transfer", 10)
+    win._update_op_timer_progress(5, 10)
+    assert "Transfer:" in win._timer_lbl.text()
+    win._finish_op_timer(stopped=False)
+    assert "Done in" in win._timer_lbl.text()
 
     img1 = tmp_path / "IMG_20260615_100000.png"
     pdf1 = tmp_path / "doc.pdf"

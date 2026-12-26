@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import queue
 import shutil
 import sys
 import threading
@@ -107,35 +108,29 @@ class ExecutionController:
             return not self._stopped
 
 
-def _choose_transfer_workers(
+def _choose_transfer_strategy(
     work_items: list[SortPlanItem],
     config: SortConfig,
     resource_manager: AdaptiveResourceManager,
     max_workers: Optional[int],
-) -> int:
-    """Pick optimal worker count based on Copy vs Move mode and SSD vs HDD storage."""
-    if max_workers is not None:
-        return max(1, max_workers)
-
-    from momentsort.core.resource_manager import detect_drive_is_hdd, detect_same_volume
+):
+    """Build storage-aware transfer strategy based on Copy vs Move and Input/Output media."""
+    from momentsort.core.resource_manager import plan_transfer_strategy
 
     cpu_workers = resource_manager.plan_allocation("transfer", max(1, len(work_items))).workers
-    if config.operation_mode == OperationMode.MOVE and detect_same_volume(
-        config.input_dir, config.output_dir
-    ):
-        # Same-volume os.replace is O(1) metadata pointer move
-        return min(16, max(1, cpu_workers))
+    is_move = config.operation_mode == OperationMode.MOVE
+    strategy = plan_transfer_strategy(config.input_dir, config.output_dir, is_move, cpu_workers)
+    if max_workers is not None:
+        forced = max(1, max_workers)
+        from dataclasses import replace
 
-    src_hdd = detect_drive_is_hdd(config.input_dir)
-    dst_hdd = detect_drive_is_hdd(config.output_dir)
-    if src_hdd is True or dst_hdd is True:
-        # Spinning HDDs perform faster with low seek contention
-        return min(3, max(1, cpu_workers))
-    if src_hdd is None or dst_hdd is None:
-        # External USB / unknown storage: balanced concurrency avoids USB bridge stalls
-        return min(5, max(1, cpu_workers))
-    # Confirmed SSD/NVMe <-> SSD/NVMe
-    return min(10, max(1, cpu_workers))
+        strategy = replace(
+            strategy,
+            initial_workers=forced,
+            min_workers=min(forced, strategy.min_workers),
+            max_workers=forced,
+        )
+    return strategy
 
 
 def execute_sort_plan(
@@ -189,13 +184,60 @@ def execute_sort_plan(
         return summary
 
     mgr = resource_manager or AdaptiveResourceManager()
-    workers = _choose_transfer_workers(work_items, config, mgr, max_workers)
+    strategy = _choose_transfer_strategy(work_items, config, mgr, max_workers)
+    pool_workers = max(1, min(strategy.max_workers, len(work_items)))
+
     lock = threading.Lock()
+    pacer_cond = threading.Condition(lock)
     created_dirs: set[Path] = set()
     done_count = total - len(work_items)
     completed_work_items = 0
     bytes_transferred = 0
     t_start = time.monotonic()
+
+    # Dynamic throughput-paced concurrency controller for smooth, constant speed
+    active_limit = min(pool_workers, max(1, strategy.initial_workers))
+    win_start = t_start
+    win_bytes = 0
+    prev_mbps = 0.0
+    last_step_dir = 0  # +1 stepped up, -1 stepped down
+    hold_windows = 0
+
+    def _tune_pacer_locked() -> int:
+        nonlocal active_limit, win_start, win_bytes, prev_mbps, last_step_dir, hold_windows
+        if max_workers is not None or strategy.same_volume or pool_workers <= 1:
+            return active_limit
+        now = time.monotonic()
+        dt = now - win_start
+        if dt < 2.0 or win_bytes <= 0:
+            return active_limit
+
+        cur_mbps = (win_bytes / (1024 * 1024)) / dt
+        win_start = now
+        win_bytes = 0
+
+        if hold_windows > 0:
+            hold_windows -= 1
+            prev_mbps = cur_mbps
+            return active_limit
+
+        if prev_mbps > 0.0:
+            if cur_mbps < prev_mbps * 0.88 and last_step_dir > 0 and active_limit > strategy.min_workers:
+                # Stepping up caused storage/USB contention -> step back and stabilize
+                active_limit -= 1
+                last_step_dir = -1
+                hold_windows = 2
+                pacer_cond.notify_all()
+            elif cur_mbps >= prev_mbps * 1.06 and active_limit < pool_workers:
+                active_limit += 1
+                last_step_dir = 1
+                pacer_cond.notify_all()
+            elif last_step_dir == 0 and active_limit < pool_workers:
+                active_limit += 1
+                last_step_dir = 1
+                pacer_cond.notify_all()
+        prev_mbps = cur_mbps
+        return active_limit
 
     # Group items by destination path so duplicate-destination chains execute in strict plan order
     # while distinct destination paths run in parallel.
@@ -211,6 +253,10 @@ def execute_sort_plan(
             dest_chains.append([item])
         else:
             dest_chains[chain_index[key]].append(item)
+
+    chain_q: queue.Queue[list[SortPlanItem]] = queue.Queue()
+    for ch in dest_chains:
+        chain_q.put(ch)
 
     def _ensure_parent(parent: Path) -> bool:
         """Create target directory only when an actual file is ready to be written there."""
@@ -232,6 +278,7 @@ def execute_sort_plan(
         is_move = config.operation_mode == OperationMode.MOVE
         newly_created_dir = False
         target_parent = dst.parent
+        buf = strategy.buffer_bytes
         try:
             if item.action == "delete_duplicate":
                 # Delete source duplicate ONLY if a distinct verified matching copy exists at dst
@@ -245,17 +292,23 @@ def execute_sort_plan(
                 return item, dst, None, False
             if item.action == "overwrite":
                 newly_created_dir = _ensure_parent(target_parent)
-                _transfer_file(src, dst, move=is_move, preserve_ts=config.preserve_timestamps)
+                _transfer_file(
+                    src, dst, move=is_move, preserve_ts=config.preserve_timestamps, buffer_bytes=buf
+                )
                 return item, dst, None, False
             if item.action == "rename":
                 with lock:
                     final_dst = next_available_name(dst, set()) if dst.exists() else dst
                 target_parent = final_dst.parent
                 newly_created_dir = _ensure_parent(target_parent)
-                _transfer_file(src, final_dst, move=is_move, preserve_ts=config.preserve_timestamps)
+                _transfer_file(
+                    src, final_dst, move=is_move, preserve_ts=config.preserve_timestamps, buffer_bytes=buf
+                )
                 return item, final_dst, None, False
             newly_created_dir = _ensure_parent(target_parent)
-            _transfer_file(src, dst, move=is_move, preserve_ts=config.preserve_timestamps)
+            _transfer_file(
+                src, dst, move=is_move, preserve_ts=config.preserve_timestamps, buffer_bytes=buf
+            )
             return item, dst, None, False
         except Exception as exc:
             if newly_created_dir:
@@ -265,49 +318,78 @@ def execute_sort_plan(
                     pass
             return item, None, f"{src.name} -> {dst}: {exc}", False
 
-    def _run_chain(
-        chain: list[SortPlanItem],
-    ) -> list[tuple[SortPlanItem, Optional[Path], Optional[str], bool]]:
-        out: list[tuple[SortPlanItem, Optional[Path], Optional[str], bool]] = []
-        for it in chain:
-            res = _run_one(it)
-            out.append(res)
-            if res[3]:  # Stopped
-                break
-        return out
-
-    with ThreadPoolExecutor(max_workers=min(workers, max(1, len(dest_chains)))) as pool:
-        futures = [pool.submit(_run_chain, ch) for ch in dest_chains]
-        for fut in as_completed(futures):
-            for item, final_dst, err, was_stopped in fut.result():
-                if was_stopped:
+    def _slot_worker(slot_id: int) -> None:
+        nonlocal completed_work_items, done_count, bytes_transferred, win_bytes
+        while True:
+            if controller is not None and not controller.wait_if_paused():
+                summary.stopped = True
+                return
+            with pacer_cond:
+                cur_lim = _tune_pacer_locked()
+                while (
+                    slot_id >= cur_lim
+                    and not chain_q.empty()
+                    and not (controller is not None and controller.is_stopped)
+                ):
+                    pacer_cond.wait(timeout=0.35)
+                    cur_lim = _tune_pacer_locked()
+                if controller is not None and controller.is_stopped:
                     summary.stopped = True
-                    continue
-                completed_work_items += 1
-                done_count += 1
-                if err is not None:
-                    summary.errors.append(err)
-                else:
-                    bytes_transferred += max(0, item.source_file.size_bytes)
-                    _increment_summary(summary, item.action, config.operation_mode)
-                    log_entries.append(
-                        {
-                            "action": item.action,
-                            "mode": config.operation_mode.value,
-                            "source": str(item.source_file.path),
-                            "destination": str(final_dst),
-                            "date_source": item.date_source,
-                        }
-                    )
+                    return
+            try:
+                chain = chain_q.get_nowait()
+            except queue.Empty:
+                with pacer_cond:
+                    pacer_cond.notify_all()
+                return
+
+            for it in chain:
+                item, final_dst, err, was_stopped = _run_one(it)
+                if was_stopped:
+                    with lock:
+                        summary.stopped = True
+                    break
+                with lock:
+                    completed_work_items += 1
+                    done_count += 1
+                    if err is not None:
+                        summary.errors.append(err)
+                    else:
+                        sz = max(0, item.source_file.size_bytes)
+                        bytes_transferred += sz
+                        win_bytes += sz
+                        _increment_summary(summary, item.action, config.operation_mode)
+                        log_entries.append(
+                            {
+                                "action": item.action,
+                                "mode": config.operation_mode.value,
+                                "source": str(item.source_file.path),
+                                "destination": str(final_dst),
+                                "date_source": item.date_source,
+                            }
+                        )
+                    cur_done = done_count
+                    cur_total_bytes = bytes_transferred
+                    cur_streams = _tune_pacer_locked()
                 if progress_cb:
                     elapsed = max(0.05, time.monotonic() - t_start)
-                    mbps = (bytes_transferred / (1024 * 1024)) / elapsed
-                    speed_tag = f" ({mbps:.1f} MB/s)" if bytes_transferred > 0 else ""
+                    mbps = (cur_total_bytes / (1024 * 1024)) / elapsed
+                    speed_tag = (
+                        f" ({mbps:.1f} MB/s • {cur_streams}x {strategy.dst_profile.bus})"
+                        if cur_total_bytes > 0
+                        else ""
+                    )
                     progress_cb(
-                        done_count,
+                        cur_done,
                         total,
                         f"{item.action}: {item.source_file.path.name}{speed_tag}",
                     )
+
+    actual_pool = min(pool_workers, max(1, len(dest_chains)))
+    with ThreadPoolExecutor(max_workers=actual_pool) as pool:
+        futs = [pool.submit(_slot_worker, slot_id) for slot_id in range(actual_pool)]
+        for fut in futs:
+            fut.result()
 
     if controller is not None and controller.is_stopped:
         summary.stopped = True
@@ -338,7 +420,12 @@ def execute_sort_plan(
     return summary
 
 
-def _fast_copy_with_metadata(src: Path, dst: Path, preserve_ts: bool) -> None:
+def _fast_copy_with_metadata(
+    src: Path,
+    dst: Path,
+    preserve_ts: bool,
+    buffer_bytes: int = _COPY_BUFFER_BYTES,
+) -> None:
     """Copy full file bytes using OS-native kernel acceleration while preserving all metadata."""
     copied = False
     if os.name == "nt":
@@ -374,17 +461,23 @@ def _fast_copy_with_metadata(src: Path, dst: Path, preserve_ts: bool) -> None:
             shutil.copyfile(src, dst, follow_symlinks=True)
         except OSError:
             with src.open("rb") as fsrc, dst.open("wb") as fdst:
-                shutil.copyfileobj(fsrc, fdst, length=_COPY_BUFFER_BYTES)
+                shutil.copyfileobj(fsrc, fdst, length=max(65536, buffer_bytes))
 
     if preserve_ts:
         shutil.copystat(src, dst, follow_symlinks=True)
 
 
-def _transfer_file(src: Path, dst: Path, move: bool, preserve_ts: bool) -> None:
+def _transfer_file(
+    src: Path,
+    dst: Path,
+    move: bool,
+    preserve_ts: bool,
+    buffer_bytes: int = _COPY_BUFFER_BYTES,
+) -> None:
     if move:
         if dst.exists():
             tmp_dst = dst.with_name(f".momentsort_tmp_{dst.name}")
-            _fast_copy_with_metadata(src, tmp_dst, preserve_ts=preserve_ts)
+            _fast_copy_with_metadata(src, tmp_dst, preserve_ts=preserve_ts, buffer_bytes=buffer_bytes)
             os.replace(tmp_dst, dst)
             src.unlink()
         else:
@@ -393,10 +486,10 @@ def _transfer_file(src: Path, dst: Path, move: bool, preserve_ts: bool) -> None:
                 os.replace(src, dst)
             except OSError:
                 # Cross-drive move fallback
-                _fast_copy_with_metadata(src, dst, preserve_ts=preserve_ts)
+                _fast_copy_with_metadata(src, dst, preserve_ts=preserve_ts, buffer_bytes=buffer_bytes)
                 src.unlink()
     else:
-        _fast_copy_with_metadata(src, dst, preserve_ts=preserve_ts)
+        _fast_copy_with_metadata(src, dst, preserve_ts=preserve_ts, buffer_bytes=buffer_bytes)
 
 
 def _increment_summary(summary: ExecutionSummary, action: str, mode: OperationMode) -> None:

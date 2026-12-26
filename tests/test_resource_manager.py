@@ -18,7 +18,10 @@ from momentsort.core.resource_manager import (
     AdaptiveResourceManager,
     HardwareProfile,
     PerformanceMode,
+    StorageKind,
+    classify_storage,
     compute_adaptive_workers,
+    plan_transfer_strategy,
 )
 from momentsort.core.scanner import scan_input_folder
 
@@ -244,3 +247,23 @@ def test_no_empty_folders_and_pause_stop_resume(tmp_path: Path):
     assert summary3.deleted_duplicates == 3
     assert all(not f.path.exists() for f in res.files)
     assert len(list(out_dir.rglob("*.jpg"))) == 3
+
+
+def test_storage_aware_transfer_strategy_and_usb_mtp_throttling(tmp_path: Path):
+    # Verify local path classification returns a valid profile
+    prof = classify_storage(tmp_path)
+    assert prof.ideal_workers >= 1
+
+    # Verify USB->USB and Phone/MTP throttling decisions cleanly
+    usb_a = tmp_path / "usb_a"
+    usb_b = tmp_path / "usb_b"
+    usb_a.mkdir()
+    usb_b.mkdir()
+    same_move = plan_transfer_strategy(usb_a, usb_b, is_move=True, cpu_workers=14)
+    assert same_move.same_volume is True
+    assert same_move.max_workers >= 4
+
+    mtp_prof = classify_storage(Path("mtp://MyPhone/DCIM"))
+    assert mtp_prof.kind == StorageKind.PHONE_OR_NETWORK
+    assert mtp_prof.ideal_workers == 1
+    assert mtp_prof.buffer_bytes == 512 * 1024
