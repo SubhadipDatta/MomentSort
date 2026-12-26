@@ -1,0 +1,257 @@
+"""Interactive side-by-side Conflict Decision Queue dialog with video playback."""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from momentsort.core.models import ConflictDecision, ConflictItem
+from momentsort.ui.media_preview import MediaPreviewWidget
+
+
+def _human_size(num_bytes: int) -> str:
+    if num_bytes < 0:
+        return "Unknown"
+    value = float(num_bytes)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024 or unit == "TB":
+            return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
+        value /= 1024.0
+    return f"{num_bytes} B"
+
+
+class ConflictReviewDialog(QDialog):
+    """Side-by-side image and video comparison dialog for resolving file conflicts."""
+
+    def __init__(self, conflicts: list[ConflictItem], parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.conflicts = conflicts
+        self.index = 0
+
+        self.setWindowTitle("MomentSort — Conflict Comparison")
+        self.resize(1080, 700)
+        self.setModal(True)
+
+        root = QVBoxLayout(self)
+        root.setSpacing(12)
+
+        # Header row
+        header = QHBoxLayout()
+        self._counter_label = QLabel()
+        self._counter_label.setObjectName("heading")
+        self._hash_badge = QLabel()
+        self._decision_badge = QLabel()
+
+        header.addWidget(self._counter_label)
+        header.addStretch()
+        header.addWidget(self._hash_badge)
+        header.addWidget(self._decision_badge)
+        root.addLayout(header)
+
+        # Side-by-side comparison cards
+        compare_row = QHBoxLayout()
+        compare_row.setSpacing(12)
+
+        # Left card: Incoming
+        left_card = QFrame()
+        left_card.setObjectName("card")
+        left_layout = QVBoxLayout(left_card)
+        left_title = QLabel("INCOMING FILE (Source)")
+        left_title.setStyleSheet("color: #34a882; font-weight: 700;")
+        self._src_preview = MediaPreviewWidget()
+        self._src_info = QLabel()
+        self._src_info.setWordWrap(True)
+        self._src_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        left_layout.addWidget(left_title)
+        left_layout.addWidget(self._src_preview, stretch=1)
+        left_layout.addWidget(self._src_info)
+
+        # Right card: Existing
+        right_card = QFrame()
+        right_card.setObjectName("card")
+        right_layout = QVBoxLayout(right_card)
+        right_title = QLabel("EXISTING FILE (Destination)")
+        right_title.setStyleSheet("color: #fbbf24; font-weight: 700;")
+        self._dst_preview = MediaPreviewWidget()
+        self._dst_info = QLabel()
+        self._dst_info.setWordWrap(True)
+        self._dst_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        right_layout.addWidget(right_title)
+        right_layout.addWidget(self._dst_preview, stretch=1)
+        right_layout.addWidget(self._dst_info)
+
+        compare_row.addWidget(left_card, stretch=1)
+        compare_row.addWidget(right_card, stretch=1)
+        root.addLayout(compare_row, stretch=1)
+
+        # Decision actions row
+        actions_card = QFrame()
+        actions_card.setObjectName("card")
+        actions_layout = QVBoxLayout(actions_card)
+
+        btn_row = QHBoxLayout()
+        self._btn_overwrite = QPushButton("1. Keep Incoming (Overwrite)")
+        self._btn_overwrite.setObjectName("danger")
+        self._btn_overwrite.clicked.connect(lambda: self._decide(ConflictDecision.KEEP_INCOMING))
+
+        self._btn_skip = QPushButton("2. Keep Existing (Skip)")
+        self._btn_skip.setObjectName("primary")
+        self._btn_skip.clicked.connect(lambda: self._decide(ConflictDecision.KEEP_EXISTING))
+
+        self._btn_rename = QPushButton("3. Keep Both (Rename Incoming)")
+        self._btn_rename.setObjectName("success")
+        self._btn_rename.clicked.connect(lambda: self._decide(ConflictDecision.KEEP_BOTH))
+
+        btn_row.addWidget(self._btn_overwrite)
+        btn_row.addWidget(self._btn_skip)
+        btn_row.addWidget(self._btn_rename)
+        actions_layout.addLayout(btn_row)
+
+        nav_row = QHBoxLayout()
+        self._apply_all_chk = QCheckBox("Apply next choice to all remaining undecided conflicts")
+        self._prev_btn = QPushButton("< Previous")
+        self._prev_btn.clicked.connect(self._go_prev)
+        self._next_btn = QPushButton("Next >")
+        self._next_btn.clicked.connect(self._go_next)
+        self._finish_btn = QPushButton("Finish & Apply Decisions")
+        self._finish_btn.setObjectName("success")
+        self._finish_btn.clicked.connect(self._finish)
+        self._cancel_btn = QPushButton("Cancel Run")
+        self._cancel_btn.clicked.connect(self.reject)
+
+        nav_row.addWidget(self._apply_all_chk)
+        nav_row.addStretch()
+        nav_row.addWidget(self._prev_btn)
+        nav_row.addWidget(self._next_btn)
+        nav_row.addWidget(self._cancel_btn)
+        nav_row.addWidget(self._finish_btn)
+        actions_layout.addLayout(nav_row)
+
+        root.addWidget(actions_card)
+
+        # Keyboard shortcuts for fast triage
+        QShortcut(QKeySequence("1"), self).activated.connect(
+            lambda: self._decide(ConflictDecision.KEEP_INCOMING)
+        )
+        QShortcut(QKeySequence("2"), self).activated.connect(
+            lambda: self._decide(ConflictDecision.KEEP_EXISTING)
+        )
+        QShortcut(QKeySequence("3"), self).activated.connect(
+            lambda: self._decide(ConflictDecision.KEEP_BOTH)
+        )
+        QShortcut(QKeySequence(Qt.Key.Key_Left), self).activated.connect(self._go_prev)
+        QShortcut(QKeySequence(Qt.Key.Key_Right), self).activated.connect(self._go_next)
+
+        self._render_current()
+
+    def _render_current(self) -> None:
+        item = self.conflicts[self.index]
+        resolved_count = sum(1 for c in self.conflicts if c.decision is not None)
+        self._counter_label.setText(
+            f"Conflict {self.index + 1} of {len(self.conflicts)}  "
+            f"({resolved_count}/{len(self.conflicts)} decided)"
+        )
+
+        if item.same_sha256:
+            self._hash_badge.setObjectName("badgeOk")
+            self._hash_badge.setText("SHA-256: 100% Identical")
+        else:
+            self._hash_badge.setObjectName("badgeWarn")
+            self._hash_badge.setText("SHA-256: Different Files")
+        self._hash_badge.style().unpolish(self._hash_badge)
+        self._hash_badge.style().polish(self._hash_badge)
+
+        if item.decision is None:
+            self._decision_badge.setObjectName("badgeInfo")
+            self._decision_badge.setText("Decision: Pending")
+        else:
+            labels = {
+                ConflictDecision.KEEP_INCOMING: "Decision: Overwrite",
+                ConflictDecision.KEEP_EXISTING: "Decision: Skip",
+                ConflictDecision.KEEP_BOTH: "Decision: Keep Both",
+            }
+            self._decision_badge.setObjectName("badgeOk")
+            self._decision_badge.setText(labels[item.decision])
+        self._decision_badge.style().unpolish(self._decision_badge)
+        self._decision_badge.style().polish(self._decision_badge)
+
+        src = item.source_file
+        date_str = item.resolved_date.strftime("%Y-%m-%d %H:%M:%S") if item.resolved_date else "Unknown"
+        self._src_info.setText(
+            f"<b>Name:</b> {src.path.name}<br>"
+            f"<b>Path:</b> {src.path}<br>"
+            f"<b>Size:</b> {_human_size(item.source_size)} | "
+            f"<b>Modified:</b> {item.source_mtime:%Y-%m-%d %H:%M:%S}<br>"
+            f"<b>Sorted Date:</b> {date_str} ({item.date_source})<br>"
+            f"<b>SHA-256:</b> <code>{item.source_sha256[:16]}...</code>"
+        )
+
+        self._dst_info.setText(
+            f"<b>Name:</b> {item.dest_path.name}<br>"
+            f"<b>Path:</b> {item.dest_path}<br>"
+            f"<b>Size:</b> {_human_size(item.dest_size)} | "
+            f"<b>Modified:</b> {item.dest_mtime:%Y-%m-%d %H:%M:%S}<br>"
+            f"<b>SHA-256:</b> <code>{item.dest_sha256[:16]}...</code>"
+        )
+
+        self._src_preview.load_file(src.path)
+        self._dst_preview.load_file(item.dest_path)
+
+        self._prev_btn.setEnabled(self.index > 0)
+        self._next_btn.setEnabled(self.index < len(self.conflicts) - 1)
+
+    def _decide(self, decision: ConflictDecision) -> None:
+        if self._apply_all_chk.isChecked():
+            for c in self.conflicts[self.index :]:
+                if c.decision is None:
+                    c.decision = decision
+            self._apply_all_chk.setChecked(False)
+            self._render_current()
+            return
+
+        self.conflicts[self.index].decision = decision
+        if self.index < len(self.conflicts) - 1:
+            self.index += 1
+        self._render_current()
+
+    def _go_prev(self) -> None:
+        if self.index > 0:
+            self.index -= 1
+            self._render_current()
+
+    def _go_next(self) -> None:
+        if self.index < len(self.conflicts) - 1:
+            self.index += 1
+            self._render_current()
+
+    def _finish(self) -> None:
+        # Default any undecided items to Keep Existing (Skip) safely
+        for c in self.conflicts:
+            if c.decision is None:
+                c.decision = ConflictDecision.KEEP_EXISTING
+        self._cleanup_media()
+        self.accept()
+
+    def reject(self) -> None:
+        self._cleanup_media()
+        super().reject()
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._cleanup_media()
+        super().closeEvent(event)
+
+    def _cleanup_media(self) -> None:
+        self._src_preview.release_media()
+        self._dst_preview.release_media()
