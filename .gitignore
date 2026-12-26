@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+*.spec
+.venv/
+venv/
+.pytest_cache/
+.coverage
+
+# Bundled binaries / installers
+vendor/exiftool/
+*.exe
+*.dmg
+*.AppImage
+packaging/windows/Output/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
