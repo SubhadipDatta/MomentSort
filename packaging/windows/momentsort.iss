@@ -1,6 +1,6 @@
 ; Inno Setup Script for MomentSort (Windows 10/11 x64)
 #define MyAppName "MomentSort"
-#define MyAppVersion "0.4.1"
+#define MyAppVersion "0.5.0"
 #define MyAppPublisher "Subhadip Datta & Antigravity"
 #define MyAppURL "https://github.com/SubhadipDatta/MomentSort"
 #define MyAppExeName "MomentSort.exe"
@@ -20,7 +20,7 @@ LicenseFile=..\..\LICENSE
 SetupIconFile=..\..\assets\momentsort.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 OutputDir=Output
-OutputBaseFilename=MomentSort-Setup-{#MyAppVersion}-win64
+OutputBaseFilename=MomentSort-Setup-win64
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern

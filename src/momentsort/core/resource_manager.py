@@ -206,6 +206,77 @@ def get_memory_mb() -> tuple[int, int]:
     return 8192, 4096
 
 
+def detect_drive_is_hdd(path: Path) -> Optional[bool]:
+    """Return True if path resides on a spinning HDD, False for SSD/NVMe, None if unknown."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes.wintypes as wt
+
+        resolved = os.path.abspath(str(path))
+        drive, _rest = os.path.splitdrive(resolved)
+        if not drive or not drive[0].isalpha():
+            return None
+        vol = f"\\\\.\\{drive[0].upper()}:"
+        k32 = ctypes.windll.kernel32
+        handle = k32.CreateFileW(vol, 0, 3, None, 3, 0, None)
+        invalid = wt.HANDLE(-1).value
+        if handle == -1 or handle == invalid:
+            return None
+        try:
+            class _STORAGE_PROPERTY_QUERY(ctypes.Structure):
+                _fields_ = [
+                    ("PropertyId", wt.DWORD),
+                    ("QueryType", wt.DWORD),
+                    ("AdditionalParameters", ctypes.c_byte * 1),
+                ]
+
+            class _DEVICE_SEEK_PENALTY_DESCRIPTOR(ctypes.Structure):
+                _fields_ = [
+                    ("Version", wt.DWORD),
+                    ("Size", wt.DWORD),
+                    ("IncursSeekPenalty", ctypes.c_ubyte),
+                ]
+
+            query = _STORAGE_PROPERTY_QUERY(7, 0)  # StorageDeviceSeekPenaltyProperty
+            desc = _DEVICE_SEEK_PENALTY_DESCRIPTOR()
+            bytes_ret = wt.DWORD(0)
+            ok = k32.DeviceIoControl(
+                handle,
+                0x002D1400,  # IOCTL_STORAGE_QUERY_PROPERTY
+                ctypes.byref(query),
+                ctypes.sizeof(query),
+                ctypes.byref(desc),
+                ctypes.sizeof(desc),
+                ctypes.byref(bytes_ret),
+                None,
+            )
+            return bool(desc.IncursSeekPenalty) if ok else None
+        finally:
+            k32.CloseHandle(handle)
+    except Exception:
+        return None
+
+
+def detect_same_volume(src: Path, dst: Path) -> bool:
+    """Return True if `src` and `dst` reside on the same filesystem/volume (O(1) rename)."""
+    try:
+        if os.name == "nt":
+            d1, _ = os.path.splitdrive(os.path.abspath(str(src)))
+            d2, _ = os.path.splitdrive(os.path.abspath(str(dst)))
+            return bool(d1 and d2 and d1.upper() == d2.upper())
+
+        def _nearest_stat(p: Path) -> os.stat_result:
+            cur = p
+            while not cur.exists() and cur != cur.parent:
+                cur = cur.parent
+            return cur.stat()
+
+        return _nearest_stat(src).st_dev == _nearest_stat(dst).st_dev
+    except OSError:
+        return False
+
+
 def _infer_gpu_vendor(name: str) -> str:
     low = name.lower()
     if "nvidia" in low or "geforce" in low or "rtx" in low or "quadro" in low:

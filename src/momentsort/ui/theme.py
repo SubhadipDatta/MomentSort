@@ -38,8 +38,13 @@ def find_doc_path(filename: str) -> Optional[Path]:
 
 
 def get_app_icon() -> QIcon:
-    """Return the application QIcon from assets/momentsort.ico or logo.png."""
-    for name in ("momentsort.ico", "logo.png", "logo.svg"):
+    """Return the application QIcon using OS-native crisp format preference."""
+    order = (
+        ("momentsort.ico", "logo.png", "logo.svg")
+        if sys.platform.startswith("win")
+        else ("logo.png", "logo.svg", "momentsort.ico")
+    )
+    for name in order:
         path = find_asset_path(name)
         if path:
             return QIcon(str(path))

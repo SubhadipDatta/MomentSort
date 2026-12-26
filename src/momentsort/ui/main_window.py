@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
 from momentsort import __app_name__, __version__
 from momentsort.core.app_logger import configure_logging, get_log_file_path
 from momentsort.core.date_parser import FOLDER_PRESETS, validate_folder_template
-from momentsort.core.executor import apply_conflict_decisions, execute_sort_plan
+from momentsort.core.executor import ExecutionController, apply_conflict_decisions, execute_sort_plan
 from momentsort.core.media_types import (
     COMMON_MEDIA_EXTENSIONS,
     COMMON_PHOTO_EXTENSIONS,
@@ -155,11 +155,13 @@ class _ExecuteWorker(QThread):
         plan: list[SortPlanItem],
         config: SortConfig,
         resource_manager: AdaptiveResourceManager,
+        controller: ExecutionController,
     ):
         super().__init__()
         self.plan = plan
         self.config = config
         self.resource_manager = resource_manager
+        self.controller = controller
 
     def run(self) -> None:
         try:
@@ -168,6 +170,7 @@ class _ExecuteWorker(QThread):
                 self.config,
                 progress_cb=lambda d, t, msg: self.progress.emit(d, t, msg),
                 resource_manager=self.resource_manager,
+                controller=self.controller,
             )
             self.finished_exec.emit(summary)
         except Exception as exc:
@@ -204,6 +207,7 @@ class MainWindow(QMainWindow):
         self._conflict_policy = ConflictPolicy.DECISION_QUEUE
         self._exact_policy = ExactMatchPolicy.AUTO_SKIP
         self._last_summary: Optional[ExecutionSummary] = None
+        self._exec_controller: Optional[ExecutionController] = None
         self._tour: Optional[TourOverlay] = None
         self._win32_snap_applied = False
 
@@ -818,6 +822,11 @@ class MainWindow(QMainWindow):
         self._exact_btns: dict[ExactMatchPolicy, QPushButton] = {}
         for pol, title, desc in (
             (ExactMatchPolicy.AUTO_SKIP, "Auto-Skip Identical (Safe)", "Skip byte-identical files automatically"),
+            (
+                ExactMatchPolicy.DELETE_SOURCE_DUPLICATE,
+                "Skip and Delete Duplicate from Input",
+                "Deletes verified SHA-256 duplicate from Input (keeps Output copy)",
+            ),
             (ExactMatchPolicy.FOLLOW_CONFLICT_POLICY, "Send to Next Stage / Review", "Let me review or apply rule on left"),
             (ExactMatchPolicy.OVERWRITE, "Overwrite Even If Identical", "Replace destination file anyway"),
         ):
@@ -861,10 +870,24 @@ class MainWindow(QMainWindow):
         outer.addWidget(scroll, stretch=1)
 
         nav = QHBoxLayout()
-        back_btn = QPushButton("←  Back to Preview")
-        back_btn.clicked.connect(lambda: self._go_to_step(2))
+        self._back_to_preview_btn = QPushButton("←  Back to Preview")
+        self._back_to_preview_btn.clicked.connect(lambda: self._go_to_step(2))
         self._open_out_btn = QPushButton("Open Output Folder")
         self._open_out_btn.clicked.connect(self._open_output_folder)
+
+        self._pause_btn = QPushButton("Pause")
+        self._pause_btn.setMinimumHeight(42)
+        self._pause_btn.setMinimumWidth(140)
+        self._pause_btn.setVisible(False)
+        self._pause_btn.clicked.connect(self._toggle_pause_execute)
+
+        self._stop_btn = QPushButton("Stop")
+        self._stop_btn.setObjectName("danger")
+        self._stop_btn.setMinimumHeight(42)
+        self._stop_btn.setMinimumWidth(120)
+        self._stop_btn.setVisible(False)
+        self._stop_btn.clicked.connect(self._stop_execute)
+
         self._execute_btn = QPushButton("Start Sorting Now")
         self._execute_btn.setObjectName("success")
         self._execute_btn.setMinimumHeight(42)
@@ -872,9 +895,11 @@ class MainWindow(QMainWindow):
         self._execute_btn.setEnabled(False)
         self._execute_btn.clicked.connect(self._start_execute)
 
-        nav.addWidget(back_btn)
+        nav.addWidget(self._back_to_preview_btn)
         nav.addStretch()
         nav.addWidget(self._open_out_btn)
+        nav.addWidget(self._pause_btn)
+        nav.addWidget(self._stop_btn)
         nav.addWidget(self._execute_btn)
         outer.addLayout(nav)
         return wrapper
@@ -1244,10 +1269,34 @@ class MainWindow(QMainWindow):
         self._log_edit.appendPlainText(text)
         configure_logging().info(text)
 
-    def _set_busy(self, busy: bool) -> None:
+    def _set_busy(self, busy: bool, executing: bool = False) -> None:
         self._scan_btn.setEnabled(not busy)
         self._to_preview_btn.setEnabled((not busy) and (self._scan_result is not None))
+        if hasattr(self, "_back_to_preview_btn"):
+            self._back_to_preview_btn.setEnabled(not busy)
+        for idx, btn in enumerate(self._nav_buttons):
+            if busy:
+                btn.setEnabled(idx == self._current_step)
+            else:
+                if idx == 0:
+                    btn.setEnabled(True)
+                elif idx == 1:
+                    btn.setEnabled(self._scan_result is not None)
+                else:
+                    btn.setEnabled(bool(self._plan))
+        self._execute_btn.setVisible(not executing)
         self._execute_btn.setEnabled((not busy) and bool(self._plan))
+        if hasattr(self, "_pause_btn"):
+            self._pause_btn.setVisible(executing)
+            self._pause_btn.setEnabled(executing)
+            self._pause_btn.setText("Pause")
+            self._pause_btn.setObjectName("")
+            self._pause_btn.style().unpolish(self._pause_btn)
+            self._pause_btn.style().polish(self._pause_btn)
+        if hasattr(self, "_stop_btn"):
+            self._stop_btn.setVisible(executing)
+            self._stop_btn.setEnabled(executing)
+            self._stop_btn.setText("Stop")
 
     # ------------------------------------------------------------------ Helpers & Dynamic Filtering
     def _browse_input(self) -> None:
@@ -1261,8 +1310,13 @@ class MainWindow(QMainWindow):
             self._output_edit.setText(chosen)
 
     def _browse_exiftool(self) -> None:
+        file_filter = (
+            "ExifTool (exiftool.exe);;All Files (*)"
+            if os.name == "nt"
+            else "ExifTool (exiftool*);;All Files (*)"
+        )
         chosen, _ = QFileDialog.getOpenFileName(
-            self, "Locate ExifTool Executable", "", "ExifTool (exiftool.exe);;All Files (*)"
+            self, "Locate ExifTool Executable", "", file_filter
         )
         if chosen:
             self._exiftool_custom_path = chosen
@@ -1682,6 +1736,7 @@ class MainWindow(QMainWindow):
             "copy_move": 0,
             "overwrite": 0,
             "rename": 0,
+            "delete_duplicate": 0,
             "skip_identical": 0,
             "skip_conflict": 0,
             "conflict_pending": 0,
@@ -1712,7 +1767,9 @@ class MainWindow(QMainWindow):
         self._filter_pills["photos"].setText(f"Photos ({counts['photos']})")
         self._filter_pills["videos"].setText(f"Videos ({counts['videos']})")
         self._filter_pills["modified"].setText(f"File Modified ({counts['modified']})")
-        self._filter_pills["identical"].setText(f"Identical ({counts['skip_identical']})")
+        self._filter_pills["identical"].setText(
+            f"Identical ({counts['skip_identical'] + counts['delete_duplicate']})"
+        )
         self._filter_pills["conflicts"].setText(f"Conflicts ({counts['conflict_pending']})")
 
         self._preview_badges_lbl.setText(f"{counts['included']} of {len(self._plan)} selected")
@@ -1732,7 +1789,7 @@ class MainWindow(QMainWindow):
             total_input=total_input,
             excluded=excluded_cnt,
             copied_or_moved=transfer_cnt,
-            identical=counts["skip_identical"],
+            identical=counts["skip_identical"] + counts["delete_duplicate"],
             conflicts=counts["conflict_pending"],
             action_label=action_lbl,
             date_span_text=span_txt,
@@ -1758,7 +1815,7 @@ class MainWindow(QMainWindow):
                 continue
             if mode == "modified" and not self._is_modified_fallback(item):
                 continue
-            if mode == "identical" and item.action != "skip_identical":
+            if mode == "identical" and item.action not in ("skip_identical", "delete_duplicate"):
                 continue
             if mode == "conflicts" and item.action != "conflict_pending":
                 continue
@@ -1828,27 +1885,84 @@ class MainWindow(QMainWindow):
             if reply != QMessageBox.StandardButton.Yes:
                 return
 
-        self._set_busy(True)
+        if config.exact_match_policy == ExactMatchPolicy.DELETE_SOURCE_DUPLICATE and not config.dry_run:
+            dup_cnt = sum(1 for it in self._plan if it.included and it.action == "delete_duplicate")
+            if dup_cnt > 0:
+                reply = QMessageBox.question(
+                    self,
+                    "Confirm Duplicate Cleanup",
+                    f"{dup_cnt:,} verified 100% identical duplicate file(s) in Input will be deleted "
+                    "because matching copies already exist in Output.\nContinue?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                )
+                if reply != QMessageBox.StandardButton.Yes:
+                    return
+
+        self._exec_controller = ExecutionController()
+        self._set_busy(True, executing=True)
         self._progress_bar.setRange(0, max(1, len(self._plan)))
         self._progress_bar.setValue(0)
         self._status_lbl.setText("Organizing files...")
 
-        worker = _ExecuteWorker(self._plan, config, self._resource_manager)
+        worker = _ExecuteWorker(self._plan, config, self._resource_manager, self._exec_controller)
         worker.progress.connect(self._on_exec_progress)
         worker.finished_exec.connect(self._on_exec_finished)
         worker.failed.connect(self._on_worker_error)
         self._worker = worker
         worker.start()
 
+    def _toggle_pause_execute(self) -> None:
+        if not self._exec_controller:
+            return
+        if self._exec_controller.is_paused:
+            self._exec_controller.resume()
+            self._pause_btn.setText("Pause")
+            self._pause_btn.setObjectName("")
+            self._status_lbl.setText("Resumed file organization...")
+            self._log("Resumed execution.")
+        else:
+            self._exec_controller.pause()
+            self._pause_btn.setText("Resume Sorting")
+            self._pause_btn.setObjectName("primary")
+            self._status_lbl.setText(
+                "Paused — click Resume Sorting to continue, or Stop to change filters."
+            )
+            self._log("Paused execution at user request.")
+        self._pause_btn.style().unpolish(self._pause_btn)
+        self._pause_btn.style().polish(self._pause_btn)
+
+    def _stop_execute(self) -> None:
+        if not self._exec_controller:
+            return
+        self._stop_btn.setEnabled(False)
+        self._stop_btn.setText("Stopping...")
+        self._pause_btn.setEnabled(False)
+        self._status_lbl.setText("Stopping safely after active file transfers finish...")
+        self._exec_controller.stop()
+        self._log("Stop requested — finishing active transfers safely...")
+
     def _on_exec_progress(self, done: int, total: int, msg: str) -> None:
         self._progress_bar.setRange(0, max(1, total))
         self._progress_bar.setValue(done)
-        self._status_lbl.setText(f"[{done}/{total}] {msg}")
+        if self._exec_controller and self._exec_controller.is_paused:
+            self._status_lbl.setText(
+                f"Paused at [{done}/{total}] — Resume or Stop to adjust filters."
+            )
+        else:
+            self._status_lbl.setText(f"[{done}/{total}] {msg}")
 
     def _on_exec_finished(self, summary: ExecutionSummary) -> None:
         self._last_summary = summary
-        self._set_busy(False)
-        self._progress_bar.setValue(self._progress_bar.maximum())
+        self._exec_controller = None
+        self._set_busy(False, executing=False)
+        if not summary.stopped:
+            self._progress_bar.setValue(self._progress_bar.maximum())
+
+        # Remove any moved source files that no longer exist on disk so a resume/filter adjustment stays safe
+        if self._move_radio.isChecked() and self._scan_result is not None:
+            self._scan_result.files = [f for f in self._scan_result.files if f.path.exists()]
+            self._plan = [it for it in self._plan if it.source_file.path.exists()]
+            self._refresh_plan_summary_and_cards()
 
         total_input = len(self._scan_result.files) if self._scan_result else len(self._plan)
         transferred = summary.copied + summary.moved + summary.overwritten + summary.renamed
@@ -1873,27 +1987,44 @@ class MainWindow(QMainWindow):
         )
 
         dry_note = " (TEST MODE — no files changed)" if self._dry_run_chk.isChecked() else ""
+        header_lbl = (
+            f"Stopped early ({summary.remaining:,} remaining){dry_note}:"
+            if summary.stopped
+            else f"Completed{dry_note}:"
+        )
         msg = (
-            f"Completed{dry_note}:\n"
+            f"{header_lbl}\n"
             f"• Copied: {summary.copied}\n"
             f"• Moved: {summary.moved}\n"
             f"• Overwritten: {summary.overwritten}\n"
             f"• Renamed: {summary.renamed}\n"
             f"• Skipped (Identical SHA-256): {summary.skipped_identical}\n"
+            f"• Deleted Input Duplicates (SHA-256): {summary.deleted_duplicates}\n"
             f"• Skipped / Deselected: {summary.skipped_conflict}\n"
             f"• Errors: {len(summary.errors)}"
         )
+        if summary.stopped:
+            msg += (
+                "\n\nFiles already transferred are safely in Output (zero empty folders created). "
+                "You can adjust filters or resume anytime — identical files skip automatically via SHA-256."
+            )
         if summary.manifest_path:
             msg += f"\n\nAudit log saved to:\n{summary.manifest_path}"
         if summary.errors:
             msg += "\n\nFirst errors:\n" + "\n".join(summary.errors[:5])
 
-        self._status_lbl.setText(f"Done{dry_note}. Errors: {len(summary.errors)}")
+        done_status = f"Stopped ({summary.remaining:,} left)." if summary.stopped else f"Done{dry_note}."
+        self._status_lbl.setText(f"{done_status} Errors: {len(summary.errors)}")
         self._log(msg)
-        QMessageBox.information(self, "MomentSort Complete", msg)
+        QMessageBox.information(
+            self,
+            "MomentSort Stopped" if summary.stopped else "MomentSort Complete",
+            msg,
+        )
 
     def _on_worker_error(self, err: str) -> None:
-        self._set_busy(False)
+        self._exec_controller = None
+        self._set_busy(False, executing=False)
         self._progress_bar.setRange(0, 100)
         self._progress_bar.setValue(0)
         self._status_lbl.setText("Error occurred.")

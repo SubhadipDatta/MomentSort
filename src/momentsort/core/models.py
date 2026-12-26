@@ -25,6 +25,7 @@ class ExactMatchPolicy(str, Enum):
     AUTO_SKIP = "auto_skip"
     FOLLOW_CONFLICT_POLICY = "follow_conflict_policy"
     OVERWRITE = "overwrite"
+    DELETE_SOURCE_DUPLICATE = "delete_source_duplicate"
 
 
 class ConflictDecision(str, Enum):
@@ -180,5 +181,8 @@ class ExecutionSummary:
     renamed: int = 0
     skipped_identical: int = 0
     skipped_conflict: int = 0
+    deleted_duplicates: int = 0
+    stopped: bool = False
+    remaining: int = 0
     errors: list[str] = field(default_factory=list)
     manifest_path: Optional[Path] = None

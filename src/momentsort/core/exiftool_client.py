@@ -109,7 +109,20 @@ def find_exiftool_executable(custom_path: Optional[str] = None) -> Optional[str]
         if candidate.is_file():
             return str(candidate)
 
-    return shutil.which("exiftool")
+    found = shutil.which("exiftool")
+    if found:
+        return found
+
+    if os.name != "nt":
+        # Finder/desktop-launched apps on macOS ARM64/Intel and Linux may lack Homebrew/local PATH
+        for sys_cand in (
+            Path("/opt/homebrew/bin/exiftool"),
+            Path("/usr/local/bin/exiftool"),
+            Path("/usr/bin/exiftool"),
+        ):
+            if sys_cand.is_file():
+                return str(sys_cand)
+    return None
 
 
 def friendly_tag_name(tag_key: str) -> str:

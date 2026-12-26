@@ -6,7 +6,7 @@ from pathlib import Path
 from PIL import Image
 
 from momentsort.core.date_parser import FILENAME_TAG_KEY
-from momentsort.core.executor import apply_conflict_decisions, execute_sort_plan
+from momentsort.core.executor import ExecutionController, apply_conflict_decisions, execute_sort_plan
 from momentsort.core.models import (
     ConflictDecision,
     ConflictPolicy,
@@ -191,3 +191,56 @@ def test_input_subfolder_duplicate_overwrite_chain_is_deterministic(tmp_path: Pa
     assert summary.skipped_identical == 1
     dest = out_dir / "2025" / "July" / "IMG_20250710_120000.jpg"
     assert dest.read_bytes() == b"version-c-winner"
+
+
+def test_no_empty_folders_and_pause_stop_resume(tmp_path: Path):
+    in_dir = tmp_path / "in"
+    out_dir = tmp_path / "out"
+    in_dir.mkdir()
+    out_dir.mkdir()
+
+    for idx, month_num in enumerate(("06", "07", "08"), start=1):
+        (in_dir / f"IMG_2025{month_num}15_12000{idx}.jpg").write_bytes(f"data-{idx}".encode())
+
+    mgr = AdaptiveResourceManager(mode=PerformanceMode.AUTO_TURBO)
+    res = scan_input_folder(in_dir, out_dir, resource_manager=mgr)
+    cfg = SortConfig(input_dir=in_dir, output_dir=out_dir, included_extensions=["jpg"])
+    plan = build_sort_plan(res.files, cfg, resource_manager=mgr)
+
+    # Stop immediately after the first item completes: remaining months must NOT leave empty folders!
+    ctrl = ExecutionController()
+
+    def _on_prog(done: int, _total: int, _msg: str) -> None:
+        if done >= 1:
+            ctrl.stop()
+
+    summary = execute_sort_plan(
+        plan, cfg, progress_cb=_on_prog, max_workers=1, controller=ctrl
+    )
+    assert summary.stopped is True
+    assert 1 <= summary.copied <= 2
+    assert summary.remaining == 3 - summary.copied
+
+    empty_dirs = [p for p in out_dir.rglob("*") if p.is_dir() and not any(p.iterdir())]
+    assert empty_dirs == []
+
+    # Re-planning & running remaining files skips already-copied files and finishes cleanly
+    plan2 = build_sort_plan(res.files, cfg, resource_manager=mgr)
+    summary2 = execute_sort_plan(plan2, cfg, resource_manager=mgr)
+    assert summary2.stopped is False
+    assert summary2.skipped_identical == summary.copied
+    assert summary2.copied == 3 - summary.copied
+
+    # Test DELETE_SOURCE_DUPLICATE cleanup option removes identical Input file once verified at dst
+    cfg_dedupe = SortConfig(
+        input_dir=in_dir,
+        output_dir=out_dir,
+        included_extensions=["jpg"],
+        exact_match_policy=ExactMatchPolicy.DELETE_SOURCE_DUPLICATE,
+    )
+    plan3 = build_sort_plan(res.files, cfg_dedupe, resource_manager=mgr)
+    assert all(it.action == "delete_duplicate" for it in plan3)
+    summary3 = execute_sort_plan(plan3, cfg_dedupe, resource_manager=mgr)
+    assert summary3.deleted_duplicates == 3
+    assert all(not f.path.exists() for f in res.files)
+    assert len(list(out_dir.rglob("*.jpg"))) == 3

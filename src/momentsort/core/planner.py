@@ -298,6 +298,19 @@ def build_sort_plan(
             )
             continue
 
+        if same_hash and config.exact_match_policy == ExactMatchPolicy.DELETE_SOURCE_DUPLICATE:
+            plan.append(
+                SortPlanItem(
+                    source_file=f,
+                    target_dir=target_dir,
+                    dest_path=dest_path,
+                    action="delete_duplicate",
+                    resolved_date=resolved_dt,
+                    date_source=date_source,
+                )
+            )
+            continue
+
         if same_hash and config.exact_match_policy == ExactMatchPolicy.OVERWRITE:
             effective_policy = ConflictPolicy.OVERWRITE
         else:

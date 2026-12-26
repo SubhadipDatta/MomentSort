@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Downloads the official 64-bit Windows ExifTool binary into vendor/exiftool/
-    so ChronoSort can bundle it inside the Windows standalone build and installer.
+    so MomentSort can bundle it inside the Windows standalone build and installer.
 #>
 param(
     [string]$TargetDir = (Join-Path $PSScriptRoot "..\vendor\exiftool")

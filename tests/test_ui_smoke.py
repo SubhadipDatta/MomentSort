@@ -12,6 +12,7 @@ from momentsort.core.models import (
     ConflictDecision,
     ConflictItem,
     DateTier,
+    ExactMatchPolicy,
     ScanResult,
     ScannedFile,
     SortConfig,
@@ -130,6 +131,9 @@ def test_momentsort_ui_workflow_dynamic_junk_and_tour(tmp_path: Path):
     plan = build_sort_plan([sf_img], cfg)
     win._on_plan_finished(plan)
     assert win._plan_model.rowCount() == 1
+    assert win._pause_btn.isHidden() is True
+    assert win._stop_btn.isHidden() is True
+    assert "Keep and" not in win._exact_btns[ExactMatchPolicy.DELETE_SOURCE_DUPLICATE].text()
     win._plan_model.toggle_row(0)
     assert plan[0].included is False
     summary = execute_sort_plan(plan, cfg)

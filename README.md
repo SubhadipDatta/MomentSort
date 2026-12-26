@@ -1,60 +1,148 @@
 <p align="center">
-  <img src="assets/logo.png" alt="MomentSort Logo" width="110" />
+  <img src="assets/logo.png" alt="MomentSort Logo" width="112" />
 </p>
 
 <h1 align="center">MomentSort</h1>
 
 <p align="center">
-  <b>Modern cross-platform photo &amp; video organizer powered by ExifTool and PySide6 (Qt 6)</b><br>
-  Camera metadata waterfall • Interactive Timeline Slider • Dynamic junk filtering • Card preview &amp; inline video player • Animated walkthrough &amp; live UI tour
+  <b>Cross-Platform Intelligent Photo &amp; Video Organizer</b><br>
+  Camera metadata waterfall • Adaptive ≥70% Multi-CPU engine • Native kernel-speed Copy/Move • Timeline range filter • Inline video playback • SHA-256 deduplication
+</p>
+
+<p align="center">
+  <a href="https://github.com/SubhadipDatta/MomentSort/releases/latest">
+    <img src="https://img.shields.io/github/v/release/SubhadipDatta/MomentSort?include_prereleases&style=for-the-badge&color=1f7a5c&label=Latest%20Release" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/SubhadipDatta/MomentSort/releases">
+    <img src="https://img.shields.io/github/downloads/SubhadipDatta/MomentSort/total?style=for-the-badge&color=1f7a5c&label=Total%20Downloads" alt="Total Downloads" />
+  </a>
+  <a href="https://github.com/SubhadipDatta/MomentSort/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/SubhadipDatta/MomentSort/ci.yml?branch=main&style=for-the-badge&label=CI%20Tests" alt="CI Status" />
+  </a>
+  <br />
+  <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20(x64%20%26%20ARM64)-145942?style=for-the-badge" alt="Supported Platforms" />
+  <img src="https://img.shields.io/github/languages/top/SubhadipDatta/MomentSort?style=for-the-badge&color=2e8b6e" alt="Top Language %" />
+  <img src="https://img.shields.io/github/languages/count/SubhadipDatta/MomentSort?style=for-the-badge&color=2e8b6e" alt="Languages Count" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/github/license/SubhadipDatta/MomentSort?style=for-the-badge&color=34a882" alt="License" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="#direct-downloads"><b>Direct Downloads</b></a> •
+  <a href="#quick-guide"><b>Quick Guide</b></a> •
+  <a href="docs/MomentSort_User_Guide.pdf"><b>Full PDF Manual</b></a> •
+  <a href="#key-features"><b>Features</b></a> •
+  <a href="#build-from-source"><b>Build From Source</b></a>
 </p>
 
 ---
 
-## Features
+## About MomentSort
 
-- **Smart Mutually-Exclusive Camera Date Waterfall**
-  - Prioritizes **Camera Date Taken** (`EXIF:DateTimeOriginal`, `QuickTime:MediaCreateDate`, `QuickTime:CreationDate`, etc.) with GPS date cross-checking.
-  - Only files missing Camera Date Taken roll into fallback tiers (*Date Created*, *Filename Date*, or *File Modified Date*), letting you include or exclude fallback tiers with one click.
-- **High-Speed Metadata & File Transfer (100% Metadata Preserved)**
-  - Fast `os.scandir` traversal + persistent `-stay_open` ExifTool JSON batching.
-  - Instant O(1) same-drive moves, 4 MiB buffered multi-threaded transfers across drives, and fast size + 64 KB edge-fingerprinting before full SHA-256 verification.
-  - Preserves 100% of embedded EXIF, XMP, IPTC, QuickTime, and GPS metadata plus file timestamps.
-- **Modern Warm Stone Off-White & Graphite Sage Dark Themes**
-  - Frameless custom title bar, compact vector icon rail (`Folders`, `Filter`, `Preview`, `Organize`), **Visual Animated Guide**, and an **Interactive Spotlight UI Tour**.
-- **Dynamic Filters & Timeline Range Slider**
-  - Clickable file format pills (covering standard, mobile `HEIC`, camera RAW `DNG/CR2/CR3/NEF/ARW/RAF`, and video `MP4/MOV/MKV/MTS/INSV`).
-  - Dynamic junk pills that appear only when screenshots, mobile `.trush`/`.trashed` files, or OS caches are detected.
-- **Card Preview, Inline Video Player & Graphical Organize Dashboard**
-  - Virtualized media cards with per-file checkboxes, type filter pills (`All`, `Photos`, `Videos`, `Identical`, `Conflicts`), inline photo/video playback, tall stacked policy cards, and interactive donut + breakdown summary charts.
-- **Documentation:** See the full PDF User Guide in [docs/MomentSort_User_Guide.pdf](docs/MomentSort_User_Guide.pdf).
+**MomentSort** turns scattered camera dumps, SD cards, phone backups, and nested folders into clean `Year / Month` media libraries (such as `2026/June`) without losing a single byte of embedded camera metadata (`EXIF`, `XMP`, `IPTC`, `QuickTime`, `GPS`) or file timestamps.
+
+It ships with its own isolated Python runtime and bundled **ExifTool**, requires zero terminal commands to use, and automatically scales folder scanning, metadata parsing, SHA-256 verification, and file transfers across your available CPU cores.
 
 ---
 
-## Quick Start From Source
+## Direct Downloads
+
+Pre-built standalone binaries are built natively for **64-bit x64** and **ARM64** processors across Windows, macOS, and Linux via [GitHub Releases](https://github.com/SubhadipDatta/MomentSort/releases/latest):
+
+| Operating System | Architecture | Package | Direct Download |
+| :--- | :--- | :--- | :--- |
+| **Windows 10 / 11** | `x64` (Intel / AMD) | Setup Installer (`.exe`) | [Download MomentSort-Setup-win64.exe](https://github.com/SubhadipDatta/MomentSort/releases/latest/download/MomentSort-Setup-win64.exe) |
+| **Windows 10 / 11** | `x64` (Intel / AMD) | Portable Archive (`.zip`) | [Download MomentSort-windows-x64.zip](https://github.com/SubhadipDatta/MomentSort/releases/latest/download/MomentSort-windows-x64.zip) |
+| **Windows 11 on ARM** | `ARM64` (Snapdragon X) | Native Portable Archive (`.zip`) | [Download MomentSort-windows-arm64.zip](https://github.com/SubhadipDatta/MomentSort/releases/latest/download/MomentSort-windows-arm64.zip) |
+| **macOS** | `ARM64` (Apple Silicon M1–M4) | Disk Image (`.dmg`) | [Download MomentSort-macos-arm64.dmg](https://github.com/SubhadipDatta/MomentSort/releases/latest/download/MomentSort-macos-arm64.dmg) |
+| **macOS** | `x64` (Intel Mac) | Disk Image (`.dmg`) | [Download MomentSort-macos-x64.dmg](https://github.com/SubhadipDatta/MomentSort/releases/latest/download/MomentSort-macos-x64.dmg) |
+| **Linux** | `x64` (`x86_64`) | Bundle Archive (`.tar.gz`) | [Download MomentSort-linux-x64.tar.gz](https://github.com/SubhadipDatta/MomentSort/releases/latest/download/MomentSort-linux-x64.tar.gz) |
+| **Linux** | `ARM64` (`aarch64` / Pi / Server) | Bundle Archive (`.tar.gz`) | [Download MomentSort-linux-arm64.tar.gz](https://github.com/SubhadipDatta/MomentSort/releases/latest/download/MomentSort-linux-arm64.tar.gz) |
+
+> **macOS / Linux Quick Install Notes:**
+> - **macOS:** Open the `.dmg` and drag `MomentSort.app` to Applications (if Gatekeeper prompts on an unsigned open-source build, right-click → **Open**).
+> - **Linux:** Extract `MomentSort-linux-*.tar.gz` and run `./MomentSort` (or run `./install.sh` inside the extracted folder to register the desktop launcher).
+
+---
+
+## Quick Guide
+
+Four guided steps — also accessible anytime inside the app via **Guide** (animated walkthrough) or **Interactive Tour**:
+
+1. **Folders & Layout** — Select your **Input Folder** and **Output Folder**, pick **Copy (Safe)** or **Move**, and choose a clean layout such as `2026/June` (`{YYYY}/{MMMM}`). Already organized folders in Output merge safely without overwriting identically matched files.
+2. **Filter & Timeline** — MomentSort scans folders and reads EXIF/QuickTime metadata in parallel (`>=70%` adaptive CPU usage). Toggle file formats (`JPG`, `HEIC`, `RAW`, `MP4`, `MOV`, etc.), uncheck any detected junk (`Screenshots`, `.trush`, `.trashed`, `Thumbs.db`), drag the **Timeline Date Range Slider**, and choose which capture-date tiers to include.
+3. **Preview & Media Player** — Filter cards by **All**, **Photos**, **Videos**, **File Modified**, **Identical**, or **Conflicts**, inspect photos or play videos directly inside the app, and uncheck any individual file you want to skip.
+4. **Organize & Summary** — Choose what happens when filenames match (**Compare Side-by-Side**, **Overwrite**, **Skip**, or **Keep Both**) and when **SHA-256** hashes match 100% identically (**Auto-Skip**, **Skip & Delete Duplicate from Input**, **Send to Review**, or **Overwrite**). Click **Start Sorting Now** — folders are created just-in-time only for transferred files, and you can **Pause**, **Resume**, or **Stop** safely at any point.
+
+For detailed explanations, custom templates, and troubleshooting, open the **[Full PDF User Guide](docs/MomentSort_User_Guide.pdf)**.
+
+---
+
+## Key Features
+
+- **Adaptive Multi-CPU & Hardware-Aware Engine (`Auto >= 70%`)**
+  - Parallel directory traversal (`os.scandir`), parallel persistent `-stay_open` ExifTool workers, parallel GIL-free `SHA-256` verification, and storage-aware transfer concurrency (SSD vs. spinning HDD detection).
+  - Live CPU, RAM, and GPU telemetry modal (`Performance Engine`) dynamically scales worker threads to free system headroom.
+- **Native OS Fast File Transfers + Zero Empty Folders**
+  - Uses Win32 kernel `CopyFileW` (with extended `\\?\` long-path support) on Windows, APFS Copy-on-Write `clonefile` / `fcopyfile` on macOS, Linux `FICLONE` / `sendfile` zero-copy, and instant `O(1)` same-volume renames (`os.replace`) for moves.
+  - Destination folders are created just-in-time only as real files are written — stopping early never leaves empty directories behind.
+- **Pause, Resume & Stop Mid-Run**
+  - Pause active transfers to inspect progress or click **Stop** cleanly after active writes complete to tweak filters and resume later (with automatic SHA-256 deduplication skipping already-copied files).
+- **Safe Conflict & Duplicate Handling**
+  - Fast 64 KB edge-fingerprinting before full SHA-256 comparison cleanly handles duplicate files across Input subfolders and existing Output archives.
+  - Side-by-side image and video comparison dialog with keyboard shortcuts (`1`/`2`/`3`, arrow keys) and optional verified duplicate cleanup.
+- **Warm Stone Off-White & Graphite Sage Dark Themes**
+  - Custom frameless titlebar with native Windows Aero Snap / macOS / Linux window dragging, live theme switch, animated Guide dialog, and interactive spotlight UI Tour.
+
+---
+
+## Platform & Repository Stats
+
+- **Languages:** Core application written in **Python 3** (PySide6/Qt 6 + Pillow + Win32/POSIX OS APIs), paired with PowerShell, Shell, SVG vector assets, and GitHub Actions YAML. Check the live language bar on the right sidebar of this GitHub repository for exact byte percentages.
+- **Supported Architectures:** Windows `x64` & `ARM64`, macOS `ARM64` (Apple Silicon) & `x64` (Intel), Linux `x64` (`x86_64`) & `ARM64` (`aarch64`).
+- **Live Metrics:** Download counts, release tags, top language %, and multi-OS CI test status update automatically in the badges at the top of this page.
+
+---
+
+## Build From Source
 
 ```bash
 git clone https://github.com/SubhadipDatta/MomentSort.git
 cd MomentSort
 python -m venv .venv
+
+# Windows:
 .venv\Scripts\Activate.ps1
+# macOS / Linux:
+# source .venv/bin/activate
+
 pip install -e ".[dev]"
 python -m momentsort
 ```
 
-### Build Windows Standalone App & Installer
+### Package Standalone Bundles Locally
 
 ```powershell
-pytest -v
-powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -FetchExifTool
-powershell -ExecutionPolicy Bypass -File packaging\windows\install_windows.ps1
+# Windows (x64 or arm64)
+powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -FetchExifTool -PackageZip
 ```
+
+```bash
+# macOS (ARM64 / Intel)
+bash packaging/macos/build_macos.sh
+
+# Linux (x64 / ARM64)
+bash packaging/linux/build_linux.sh
+```
+
+---
 
 ## Developers
 
-- **Subhadip Datta** — [https://subhadipdatta.github.io/](https://subhadipdatta.github.io/)
+- **Subhadip Datta** — Creator & Lead Developer • [https://subhadipdatta.github.io/](https://subhadipdatta.github.io/)
 - **Antigravity** — AI Architecture & Engineering Partner
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT License — see [LICENSE](LICENSE).

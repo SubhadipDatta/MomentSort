@@ -167,6 +167,7 @@ class PlanCardDelegate(QStyledItemDelegate):
             "overwrite": ("OVERWRITE", "#fdeaea", "#b03a3a", "#3c1f20", "#f5b0b0"),
             "rename": ("KEEP BOTH", "#e6f4ee", "#116244", "#18382c", "#9de4c6"),
             "skip_identical": ("IDENTICAL", "#eef2f0", "#55635d", "#242d29", "#b7c3bd"),
+            "delete_duplicate": ("DEL DUPE", "#fef3dc", "#9a5b13", "#382a15", "#f3cf8a"),
             "skip_conflict": ("SKIP", "#eef2f0", "#55635d", "#242d29", "#b7c3bd"),
             "conflict_pending": ("CONFLICT", "#fef3dc", "#9a5b13", "#382a15", "#f3cf8a"),
             "excluded": ("OFF", "#eef2f0", "#95a39c", "#1a201e", "#5d6a64"),
