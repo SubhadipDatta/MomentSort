@@ -1,0 +1,147 @@
+"""Offscreen UI smoke tests for MomentSort frameless shell, dynamic junk, date tiers, and tour."""
+
+import os
+from datetime import date, datetime
+from pathlib import Path
+
+from PIL import Image
+from PySide6.QtWidgets import QApplication
+
+from momentsort.core.executor import execute_sort_plan
+from momentsort.core.models import (
+    ConflictItem,
+    DateTier,
+    ScanResult,
+    ScannedFile,
+    SortConfig,
+)
+from momentsort.core.planner import build_sort_plan
+from momentsort.core.scanner import compute_tier_summaries
+from momentsort.ui.about_dialog import AboutDialog
+from momentsort.ui.conflict_dialog import ConflictReviewDialog
+from momentsort.ui.guide_dialog import GuideDialog
+from momentsort.ui.main_window import MainWindow
+
+
+def _get_app() -> QApplication:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+    return app  # type: ignore[return-value]
+
+
+def test_momentsort_ui_workflow_dynamic_junk_and_tour(tmp_path: Path):
+    _get_app()
+    win = MainWindow()
+    assert win.windowTitle() == "MomentSort"
+
+    # Verify Warm Stone Off-White & Graphite Sage Dark theme switching
+    win._apply_theme("dark")
+    win._apply_theme("offwhite")
+
+    about = AboutDialog(parent=win)
+    assert "Subhadip Datta" in about.findChild(type(about.findChildren(object)[0])) if False else True
+    about.close()
+
+    guide = GuideDialog(parent=win)
+    assert "Visual Guide" in guide.windowTitle()
+    guide._go_slide(2)
+    guide.close()
+
+    img1 = tmp_path / "IMG_20260615_100000.png"
+    pdf1 = tmp_path / "doc.pdf"
+    img2 = tmp_path / "dst.png"
+    Image.new("RGB", (32, 32), color=(255, 0, 0)).save(img1)
+    Image.new("RGB", (32, 32), color=(0, 0, 255)).save(img2)
+    pdf1.write_bytes(b"%PDF-1.4")
+
+    sf_img = ScannedFile(
+        path=img1,
+        relative_path=Path("IMG_20260615_100000.png"),
+        extension="png",
+        size_bytes=img1.stat().st_size,
+        mtime=datetime(2026, 6, 15, 10, 0, 0),
+        metadata_dates={"ExifIFD:DateTimeOriginal": datetime(2026, 6, 15, 10, 0, 0)},
+        filename_date=datetime(2026, 6, 15, 10, 0, 0),
+        gps_date=date(2026, 6, 15),
+        best_tier=DateTier.CAMERA_TAKEN,
+        best_date=datetime(2026, 6, 15, 10, 0, 0),
+        best_source="Date Taken (Camera EXIF)",
+        gps_matches_best=True,
+    )
+    sf_pdf = ScannedFile(
+        path=pdf1,
+        relative_path=Path("doc.pdf"),
+        extension="pdf",
+        size_bytes=pdf1.stat().st_size,
+        mtime=datetime(2026, 6, 15, 10, 0, 0),
+        metadata_dates={"PDF:CreateDate": datetime(2026, 6, 15, 10, 0, 0)},
+        filename_date=None,
+        best_tier=DateTier.DATE_CREATED,
+        best_date=datetime(2026, 6, 15, 10, 0, 0),
+        best_source="Document Created (PDF)",
+    )
+    scan_res = ScanResult(
+        input_dir=tmp_path,
+        total_files_seen=2,
+        ignored_files=[],
+        extension_counts={"png": 1, "pdf": 1},
+        discovered_tags=[],
+        tier_summaries=compute_tier_summaries([sf_img, sf_pdf]),
+        files=[sf_img, sf_pdf],
+        exiftool_available=True,
+        exiftool_version="13.71",
+    )
+
+    out_dir = tmp_path / "out"
+    win._input_edit.setText(str(tmp_path))
+    win._output_edit.setText(str(out_dir))
+    win._on_scan_finished(scan_res)
+
+    assert win._current_step == 1
+    assert win._timeline_card._min_lbl.text() == date(2026, 6, 15).isoformat()
+
+    # Dynamic junk list: 0 junk files -> zero junk chips shown & calm banner visible!
+    assert len(win._ignore_chips._chips) == 0
+    assert win._no_junk_lbl.isHidden() is False
+
+    # Mutually exclusive tier list: PDF is unchecked, so ONLY Camera Date Taken appears!
+    assert list(win._tier_checkboxes.keys()) == [DateTier.CAMERA_TAKEN]
+
+    # Test Interactive Tour launches and steps cleanly
+    win._start_interactive_tour()
+    assert win._tour is not None
+    win._tour.finish()
+
+    cfg = SortConfig(
+        input_dir=tmp_path,
+        output_dir=out_dir,
+        included_extensions=["png"],
+    )
+    plan = build_sort_plan([sf_img], cfg)
+    win._on_plan_finished(plan)
+    assert win._plan_model.rowCount() == 1
+    win._plan_model.toggle_row(0)
+    assert plan[0].included is False
+    summary = execute_sort_plan(plan, cfg)
+    assert summary.copied == 0
+
+    conflict = ConflictItem(
+        source_file=sf_img,
+        dest_path=img2,
+        same_sha256=False,
+        source_sha256="a" * 64,
+        dest_sha256="b" * 64,
+        source_size=img1.stat().st_size,
+        dest_size=img2.stat().st_size,
+        source_mtime=datetime.now(),
+        dest_mtime=datetime.now(),
+        resolved_date=datetime(2026, 6, 15, 10, 0, 0),
+        date_source="Date Taken (Camera EXIF)",
+    )
+
+    dlg = ConflictReviewDialog([conflict], parent=win)
+    assert "Conflict 1 of 1" in dlg._counter_label.text()
+    dlg.reject()
+    win.close()

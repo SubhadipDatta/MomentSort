@@ -1,0 +1,1726 @@
+"""Modern frameless 4-step sidebar UI for MomentSort."""
+
+from __future__ import annotations
+
+import json
+from datetime import date
+from pathlib import Path
+from typing import Optional
+
+from PySide6.QtCore import QSettings, QSize, Qt, QThread, QUrl, Signal
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices
+from PySide6.QtWidgets import (
+    QApplication,
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QRadioButton,
+    QScrollArea,
+    QSizeGrip,
+    QSplitter,
+    QStackedWidget,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from momentsort import __app_name__, __version__
+from momentsort.core.app_logger import configure_logging, get_log_file_path
+from momentsort.core.date_parser import FOLDER_PRESETS, validate_folder_template
+from momentsort.core.executor import apply_conflict_decisions, execute_sort_plan
+from momentsort.core.media_types import (
+    COMMON_MEDIA_EXTENSIONS,
+    COMMON_PHOTO_EXTENSIONS,
+    COMMON_VIDEO_EXTENSIONS,
+    DEFAULT_IGNORE_PATTERNS,
+    IGNORE_PRESET_ITEMS,
+)
+from momentsort.core.models import (
+    ConflictPolicy,
+    DateTier,
+    ExactMatchPolicy,
+    ExecutionSummary,
+    OperationMode,
+    ScanResult,
+    SortConfig,
+    SortPlanItem,
+)
+from momentsort.core.planner import build_sort_plan
+from momentsort.core.scanner import (
+    compute_tier_summaries,
+    matches_ignore_pattern,
+    scan_input_folder,
+)
+from momentsort.ui.about_dialog import AboutDialog
+from momentsort.ui.conflict_dialog import ConflictReviewDialog
+from momentsort.ui.guide_dialog import GuideDialog
+from momentsort.ui.media_preview import MediaPreviewWidget
+from momentsort.ui.theme import (
+    DARK_STYLESHEET,
+    OFFWHITE_STYLESHEET,
+    get_app_icon,
+)
+from momentsort.ui.widgets.icons import svg_icon
+from momentsort.ui.widgets.media_chart import MediaChartCard
+from momentsort.ui.widgets.pill_flow import ChipGroupWidget
+from momentsort.ui.widgets.plan_list import PlanCardListView, PlanListModel
+from momentsort.ui.widgets.summary_chart import OrganizeSummaryDashboard
+from momentsort.ui.widgets.timeline_bar import TimelineRangeWidget
+from momentsort.ui.widgets.titlebar import ModernTitleBar
+from momentsort.ui.widgets.tour_overlay import TourOverlay, TourStep
+
+
+class _ScanWorker(QThread):
+    progress = Signal(str, int, int)
+    finished_scan = Signal(object)
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        input_dir: Path,
+        output_dir: Optional[Path],
+        recursive: bool,
+        exiftool_path: Optional[str],
+    ):
+        super().__init__()
+        self.input_dir = input_dir
+        self.output_dir = output_dir
+        self.recursive = recursive
+        self.exiftool_path = exiftool_path
+
+    def run(self) -> None:
+        try:
+            result = scan_input_folder(
+                input_dir=self.input_dir,
+                output_dir=self.output_dir,
+                recursive=self.recursive,
+                ignore_patterns=[],
+                exiftool_path=self.exiftool_path,
+                progress_cb=lambda msg, d, t: self.progress.emit(msg, d, t),
+            )
+            self.finished_scan.emit(result)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class _PlanWorker(QThread):
+    progress = Signal(int, int)
+    finished_plan = Signal(list)
+    failed = Signal(str)
+
+    def __init__(self, files, config: SortConfig):
+        super().__init__()
+        self.files = files
+        self.config = config
+
+    def run(self) -> None:
+        try:
+            plan = build_sort_plan(
+                self.files,
+                self.config,
+                progress_cb=lambda d, t: self.progress.emit(d, t),
+            )
+            self.finished_plan.emit(plan)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class _ExecuteWorker(QThread):
+    progress = Signal(int, int, str)
+    finished_exec = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, plan: list[SortPlanItem], config: SortConfig):
+        super().__init__()
+        self.plan = plan
+        self.config = config
+
+    def run(self) -> None:
+        try:
+            summary = execute_sort_plan(
+                self.plan,
+                self.config,
+                progress_cb=lambda d, t, msg: self.progress.emit(d, t, msg),
+            )
+            self.finished_exec.emit(summary)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class MainWindow(QMainWindow):
+    """Frameless modern desktop shell with icon rail, waterfall dates, card list, and tour."""
+
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(__app_name__)
+        self.setWindowIcon(get_app_icon())
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.resize(1240, 820)
+
+        self._settings = QSettings("MomentSort", "MomentSort")
+        self._exiftool_custom_path: Optional[str] = self._settings.value("exiftool_path", None)
+        self._exiftool_version: Optional[str] = None
+        self._scan_result: Optional[ScanResult] = None
+        self._plan: list[SortPlanItem] = []
+        self._worker: Optional[QThread] = None
+        self._current_step = 0
+        self._preview_filter_mode = "all"
+        self._tier_checkboxes: dict[DateTier, QCheckBox] = {}
+        self._custom_ignore_keys: set[str] = set()
+        self._conflict_policy = ConflictPolicy.DECISION_QUEUE
+        self._exact_policy = ExactMatchPolicy.AUTO_SKIP
+        self._last_summary: Optional[ExecutionSummary] = None
+        self._tour: Optional[TourOverlay] = None
+
+        self._popover_menu = self._build_popover_menu()
+        self._build_ui()
+        self._load_settings()
+        self._update_template_preview()
+        self._sync_theme_visuals()
+        self._go_to_step(0)
+
+    # ------------------------------------------------------------------ Popover Menu
+    def _build_popover_menu(self) -> QMenu:
+        menu = QMenu(self)
+
+        act_in = QAction("Select Input Folder...", self)
+        act_in.triggered.connect(self._browse_input)
+        act_out = QAction("Select Output Folder...", self)
+        act_out.triggered.connect(self._browse_output)
+        act_save = QAction("Save Profile (.json)...", self)
+        act_save.triggered.connect(self._save_profile_json)
+        act_load = QAction("Load Profile (.json)...", self)
+        act_load.triggered.connect(self._load_profile_json)
+        act_logs = QAction("Open Output Logs Folder", self)
+        act_logs.triggered.connect(self._open_logs_folder)
+
+        act_locate = QAction("Locate Custom ExifTool...", self)
+        act_locate.triggered.connect(self._browse_exiftool)
+        act_reset = QAction("Reset Settings to Defaults", self)
+        act_reset.triggered.connect(self._reset_settings)
+
+        theme_menu = menu.addMenu("Theme")
+        theme_group = QActionGroup(self)
+        theme_group.setExclusive(True)
+        cur_theme = self._settings.value("ui_theme_v2", "offwhite")
+        self._act_light = QAction("Warm Stone Off-White", self, checkable=True)
+        self._act_light.setChecked(cur_theme != "dark")
+        self._act_light.triggered.connect(lambda: self._apply_theme("offwhite"))
+        self._act_dark = QAction("Graphite Sage Dark", self, checkable=True)
+        self._act_dark.setChecked(cur_theme == "dark")
+        self._act_dark.triggered.connect(lambda: self._apply_theme("dark"))
+        theme_group.addAction(self._act_light)
+        theme_group.addAction(self._act_dark)
+        theme_menu.addAction(self._act_light)
+        theme_menu.addAction(self._act_dark)
+
+        act_guide = QAction("Visual Guide", self)
+        act_guide.triggered.connect(self._open_visual_guide)
+        act_tour = QAction("Interactive App Tour", self)
+        act_tour.triggered.connect(self._start_interactive_tour)
+        act_diag = QAction("Open Diagnostic Log", self)
+        act_diag.triggered.connect(self._open_diagnostic_log)
+        act_about = QAction(f"About {__app_name__}", self)
+        act_about.triggered.connect(self._open_about_dialog)
+
+        menu.addSeparator()
+        menu.addAction(act_in)
+        menu.addAction(act_out)
+        menu.addSeparator()
+        menu.addAction(act_save)
+        menu.addAction(act_load)
+        menu.addAction(act_logs)
+        menu.addSeparator()
+        menu.addAction(act_locate)
+        menu.addAction(act_reset)
+        menu.addSeparator()
+        menu.addAction(act_guide)
+        menu.addAction(act_tour)
+        menu.addAction(act_diag)
+        menu.addAction(act_about)
+        return menu
+
+    # ------------------------------------------------------------------ Shell Layout
+    def _build_ui(self) -> None:
+        shell = QWidget()
+        shell.setObjectName("windowShell")
+        self.setCentralWidget(shell)
+
+        shell_lay = QVBoxLayout(shell)
+        shell_lay.setContentsMargins(0, 0, 0, 0)
+        shell_lay.setSpacing(0)
+
+        self._titlebar = ModernTitleBar(self, self._popover_menu)
+        self._titlebar.themeToggleRequested.connect(self._toggle_theme)
+        self._titlebar.tourRequested.connect(self._start_interactive_tour)
+        shell_lay.addWidget(self._titlebar)
+
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        body.addWidget(self._build_icon_rail())
+
+        right_col = QWidget()
+        right_lay = QVBoxLayout(right_col)
+        right_lay.setContentsMargins(0, 0, 0, 0)
+        right_lay.setSpacing(0)
+
+        self._pages = QStackedWidget()
+        self._pages.addWidget(self._build_page1_folders())
+        self._pages.addWidget(self._build_page2_filters())
+        self._pages.addWidget(self._build_page3_preview())
+        self._pages.addWidget(self._build_page4_execute())
+        right_lay.addWidget(self._pages, stretch=1)
+        right_lay.addWidget(self._build_footer())
+
+        body.addWidget(right_col, stretch=1)
+        shell_lay.addLayout(body, stretch=1)
+
+    def _build_icon_rail(self) -> QFrame:
+        rail = QFrame()
+        rail.setObjectName("sidebar")
+        rail.setFixedWidth(90)
+        lay = QVBoxLayout(rail)
+        lay.setContentsMargins(7, 16, 7, 12)
+        lay.setSpacing(8)
+
+        self._rail_meta = [
+            ("folders", "Folders"),
+            ("filter", "Filter"),
+            ("preview", "Preview"),
+            ("run", "Organize"),
+        ]
+        self._nav_buttons: list[QToolButton] = []
+        for idx, (_icon_name, label) in enumerate(self._rail_meta):
+            btn = QToolButton()
+            btn.setObjectName("navRailBtn")
+            btn.setText(label)
+            btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            btn.setIconSize(QSize(22, 22))
+            btn.setFixedSize(76, 62)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _checked=False, s=idx: self._go_to_step(s))
+            if idx > 0:
+                btn.setEnabled(False)
+            self._nav_buttons.append(btn)
+            lay.addWidget(btn, alignment=Qt.AlignmentFlag.AlignHCenter)
+
+        lay.addStretch()
+
+        self._guide_rail_btn = QToolButton()
+        self._guide_rail_btn.setObjectName("navRailBtn")
+        self._guide_rail_btn.setText("Guide")
+        self._guide_rail_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self._guide_rail_btn.setIconSize(QSize(19, 19))
+        self._guide_rail_btn.setFixedSize(76, 52)
+        self._guide_rail_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._guide_rail_btn.setToolTip("Open Visual Walkthrough Guide")
+        self._guide_rail_btn.clicked.connect(self._open_visual_guide)
+        lay.addWidget(self._guide_rail_btn, alignment=Qt.AlignmentFlag.AlignHCenter)
+
+        self._about_rail_btn = QToolButton()
+        self._about_rail_btn.setObjectName("navRailBtn")
+        self._about_rail_btn.setText("About")
+        self._about_rail_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self._about_rail_btn.setIconSize(QSize(19, 19))
+        self._about_rail_btn.setFixedSize(76, 52)
+        self._about_rail_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._about_rail_btn.clicked.connect(self._open_about_dialog)
+        lay.addWidget(self._about_rail_btn, alignment=Qt.AlignmentFlag.AlignHCenter)
+
+        return rail
+
+    def _build_footer(self) -> QFrame:
+        foot = QFrame()
+        foot.setObjectName("footerbar")
+        lay = QHBoxLayout(foot)
+        lay.setContentsMargins(18, 8, 6, 8)
+        self._status_lbl = QLabel("Select Input and Output folders to begin.")
+        self._status_lbl.setObjectName("subheading")
+        self._progress_bar = QProgressBar()
+        self._progress_bar.setFixedWidth(240)
+        self._progress_bar.setValue(0)
+        grip = QSizeGrip(self)
+        grip.setFixedSize(16, 16)
+        lay.addWidget(self._status_lbl, stretch=1)
+        lay.addWidget(self._progress_bar)
+        lay.addWidget(grip, alignment=Qt.AlignmentFlag.AlignBottom)
+        return foot
+
+    # ------------------------------------------------------------------ Page 1: Folders
+    def _build_page1_folders(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(28, 22, 28, 20)
+        lay.setSpacing(16)
+
+        hdr = QLabel("Folders and Output Layout")
+        hdr.setObjectName("pageTitle")
+        sub = QLabel("Choose where your unsorted photos and videos live, and how organized Year/Month folders should look.")
+        sub.setObjectName("subheading")
+        lay.addWidget(hdr)
+        lay.addWidget(sub)
+
+        self._folder_card = QFrame()
+        self._folder_card.setObjectName("card")
+        fc = QVBoxLayout(self._folder_card)
+        fc.setContentsMargins(20, 18, 20, 18)
+        fc.setSpacing(11)
+
+        t1 = QLabel("Source and Destination")
+        t1.setObjectName("sectionTitle")
+        fc.addWidget(t1)
+
+        fc.addWidget(QLabel("Input Folder (unsorted photos and videos)"))
+        in_row = QHBoxLayout()
+        self._input_edit = QLineEdit()
+        self._input_edit.setPlaceholderText("Select source folder...")
+        in_btn = QPushButton("Browse")
+        in_btn.clicked.connect(self._browse_input)
+        in_row.addWidget(self._input_edit, stretch=1)
+        in_row.addWidget(in_btn)
+        fc.addLayout(in_row)
+
+        self._recursive_chk = QCheckBox("Scan subfolders inside Input Folder")
+        self._recursive_chk.setChecked(True)
+        fc.addWidget(self._recursive_chk)
+
+        fc.addWidget(QLabel("Output Folder (safely merges with any existing Year/Month folders)"))
+        out_row = QHBoxLayout()
+        self._output_edit = QLineEdit()
+        self._output_edit.setPlaceholderText("Select destination folder...")
+        out_btn = QPushButton("Browse")
+        out_btn.clicked.connect(self._browse_output)
+        out_row.addWidget(self._output_edit, stretch=1)
+        out_row.addWidget(out_btn)
+        fc.addLayout(out_row)
+
+        lay.addWidget(self._folder_card)
+
+        self._layout_card = QFrame()
+        self._layout_card.setObjectName("card")
+        lc = QVBoxLayout(self._layout_card)
+        lc.setContentsMargins(20, 18, 20, 18)
+        lc.setSpacing(11)
+
+        t2 = QLabel("Action and Folder Format")
+        t2.setObjectName("sectionTitle")
+        lc.addWidget(t2)
+
+        mode_row = QHBoxLayout()
+        self._copy_radio = QRadioButton("Copy files (Safe — preserves all metadata)")
+        self._move_radio = QRadioButton("Move files (Transfers with all metadata)")
+        self._copy_radio.setChecked(True)
+        self._mode_group = QButtonGroup(self)
+        self._mode_group.addButton(self._copy_radio)
+        self._mode_group.addButton(self._move_radio)
+        mode_row.addWidget(self._copy_radio)
+        mode_row.addSpacing(20)
+        mode_row.addWidget(self._move_radio)
+        mode_row.addStretch()
+        lc.addLayout(mode_row)
+
+        self._dry_run_chk = QCheckBox("Test Mode (simulate without copying or moving any files)")
+        lc.addWidget(self._dry_run_chk)
+
+        fmt_row = QHBoxLayout()
+        fmt_row.setSpacing(12)
+        left_fmt = QVBoxLayout()
+        left_fmt.addWidget(QLabel("Folder Format Preset"))
+        self._preset_combo = QComboBox()
+        for label, val in FOLDER_PRESETS.items():
+            self._preset_combo.addItem(label, val)
+        self._preset_combo.addItem("Custom Pattern...", "__CUSTOM__")
+        self._preset_combo.currentIndexChanged.connect(self._on_preset_changed)
+        left_fmt.addWidget(self._preset_combo)
+
+        mid_fmt = QVBoxLayout()
+        mid_fmt.addWidget(QLabel("Custom Pattern ({YYYY}, {MMMM}, {MM}, {DD})"))
+        self._template_edit = QLineEdit("{YYYY}/{MMMM}")
+        self._template_edit.textChanged.connect(self._update_template_preview)
+        mid_fmt.addWidget(self._template_edit)
+
+        right_fmt = QVBoxLayout()
+        right_fmt.addWidget(QLabel("No-Date Folder"))
+        self._unknown_edit = QLineEdit("Unknown_Date")
+        self._unknown_edit.setFixedWidth(140)
+        right_fmt.addWidget(self._unknown_edit)
+
+        fmt_row.addLayout(left_fmt, stretch=3)
+        fmt_row.addLayout(mid_fmt, stretch=3)
+        fmt_row.addLayout(right_fmt, stretch=1)
+        lc.addLayout(fmt_row)
+
+        self._template_preview_lbl = QLabel()
+        self._template_preview_lbl.setObjectName("badgeInfo")
+        lc.addWidget(self._template_preview_lbl)
+        lay.addWidget(self._layout_card)
+
+        lay.addStretch()
+
+        cta_row = QHBoxLayout()
+        cta_row.addStretch()
+        self._scan_btn = QPushButton("Scan Input Folder  →")
+        self._scan_btn.setObjectName("primary")
+        self._scan_btn.setMinimumHeight(42)
+        self._scan_btn.setMinimumWidth(220)
+        self._scan_btn.clicked.connect(self._start_scan)
+        cta_row.addWidget(self._scan_btn)
+        lay.addLayout(cta_row)
+        return page
+
+    # ------------------------------------------------------------------ Page 2: Filter & Timeline
+    def _build_page2_filters(self) -> QWidget:
+        wrapper = QWidget()
+        outer = QVBoxLayout(wrapper)
+        outer.setContentsMargins(24, 18, 24, 16)
+        outer.setSpacing(12)
+
+        scroll = QScrollArea()
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.viewport().setAutoFillBackground(False)
+        content = QWidget()
+        content.setAutoFillBackground(False)
+        lay = QVBoxLayout(content)
+        lay.setContentsMargins(0, 0, 10, 0)
+        lay.setSpacing(14)
+
+        self._chart_card = MediaChartCard()
+        lay.addWidget(self._chart_card)
+
+        self._timeline_card = TimelineRangeWidget()
+        self._timeline_card.rangeChanged.connect(self._on_filter_criteria_changed)
+        lay.addWidget(self._timeline_card)
+
+        # File formats card
+        self._ext_card = QFrame()
+        self._ext_card.setObjectName("card")
+        ec = QVBoxLayout(self._ext_card)
+        ec.setContentsMargins(16, 14, 16, 14)
+        ec.setSpacing(8)
+        ext_hdr = QHBoxLayout()
+        ext_title = QLabel("File Formats (Click to Toggle)")
+        ext_title.setObjectName("sectionTitle")
+        btn_pv = QPushButton("Photos + Videos")
+        btn_pv.setStyleSheet("padding: 4px 10px; font-size: 11px;")
+        btn_pv.clicked.connect(self._select_media_extensions_only)
+        self._ext_toggle_btn = QPushButton("Deselect All")
+        self._ext_toggle_btn.setStyleSheet("padding: 4px 10px; font-size: 11px;")
+        self._ext_toggle_btn.clicked.connect(self._toggle_all_extensions)
+        ext_hdr.addWidget(ext_title)
+        ext_hdr.addStretch()
+        ext_hdr.addWidget(btn_pv)
+        ext_hdr.addWidget(self._ext_toggle_btn)
+        ec.addLayout(ext_hdr)
+
+        self._ext_chips = ChipGroupWidget(
+            chip_object_name="chip",
+            add_placeholder="Add extension (e.g. dng; cr3)...",
+            normalize_strip_dot=True,
+        )
+        self._ext_chips.selectionChanged.connect(self._on_filter_criteria_changed)
+        ec.addWidget(self._ext_chips)
+        lay.addWidget(self._ext_card)
+
+        # Dynamic Junk / Ignore card (ONLY shows detected junk + custom additions)
+        self._ign_card = QFrame()
+        self._ign_card.setObjectName("card")
+        ic = QVBoxLayout(self._ign_card)
+        ic.setContentsMargins(16, 14, 16, 14)
+        ic.setSpacing(8)
+        ign_hdr = QHBoxLayout()
+        ign_title = QLabel("Detected Junk and Screenshots (Red = Excluded)")
+        ign_title.setObjectName("sectionTitle")
+        self._ignore_toggle_btn = QPushButton("Disable All")
+        self._ignore_toggle_btn.setStyleSheet("padding: 4px 10px; font-size: 11px;")
+        self._ignore_toggle_btn.clicked.connect(self._toggle_all_ignores)
+        ign_hdr.addWidget(ign_title)
+        ign_hdr.addStretch()
+        ign_hdr.addWidget(self._ignore_toggle_btn)
+        ic.addLayout(ign_hdr)
+
+        self._no_junk_lbl = QLabel("No screenshots, trash, or system junk files detected in this folder.")
+        self._no_junk_lbl.setObjectName("badgeOk")
+        ic.addWidget(self._no_junk_lbl)
+
+        self._ignore_chips = ChipGroupWidget(
+            chip_object_name="chipIgnore",
+            add_placeholder="Optionally exclude any filename word (e.g. draft; burst)...",
+            normalize_strip_dot=False,
+        )
+        self._ignore_chips.selectionChanged.connect(self._on_filter_criteria_changed)
+        ic.addWidget(self._ignore_chips)
+        lay.addWidget(self._ign_card)
+
+        # Waterfall Date Sources card (shows ONLY non-zero mutually exclusive date tiers!)
+        self._tier_card = QFrame()
+        self._tier_card.setObjectName("card")
+        tc = QVBoxLayout(self._tier_card)
+        tc.setContentsMargins(16, 14, 16, 14)
+        tc.setSpacing(8)
+        tier_hdr = QHBoxLayout()
+        tier_title = QLabel("Capture Date Breakdown (Uncheck a fallback tier to exclude those files)")
+        tier_title.setObjectName("sectionTitle")
+        tier_hdr.addWidget(tier_title)
+        tier_hdr.addStretch()
+        tc.addLayout(tier_hdr)
+
+        self._tier_rows_layout = QVBoxLayout()
+        self._tier_rows_layout.setSpacing(6)
+        tc.addLayout(self._tier_rows_layout)
+        lay.addWidget(self._tier_card)
+
+        scroll.setWidget(content)
+        outer.addWidget(scroll, stretch=1)
+
+        nav = QHBoxLayout()
+        back_btn = QPushButton("←  Back to Folders")
+        back_btn.clicked.connect(lambda: self._go_to_step(0))
+        self._to_preview_btn = QPushButton("Build Preview and Open Media Player  →")
+        self._to_preview_btn.setObjectName("primary")
+        self._to_preview_btn.setMinimumHeight(40)
+        self._to_preview_btn.clicked.connect(self._start_plan_and_advance)
+        nav.addWidget(back_btn)
+        nav.addStretch()
+        nav.addWidget(self._to_preview_btn)
+        outer.addLayout(nav)
+        return wrapper
+
+    # ------------------------------------------------------------------ Page 3: Preview & Player
+    def _build_page3_preview(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(20, 16, 20, 14)
+        lay.setSpacing(10)
+
+        filter_bar = QHBoxLayout()
+        filter_bar.setSpacing(6)
+
+        self._filter_pills: dict[str, QPushButton] = {}
+        for key, lbl in (
+            ("all", "All"),
+            ("photos", "Photos"),
+            ("videos", "Videos"),
+            ("identical", "Identical"),
+            ("conflicts", "Conflicts"),
+        ):
+            pill = QPushButton(lbl)
+            pill.setObjectName("chip")
+            pill.setCheckable(True)
+            pill.setChecked(key == "all")
+            pill.setCursor(Qt.CursorShape.PointingHandCursor)
+            pill.clicked.connect(lambda _c=False, k=key: self._set_preview_filter(k))
+            self._filter_pills[key] = pill
+            filter_bar.addWidget(pill)
+
+        filter_bar.addSpacing(8)
+        self._preview_select_all_btn = QPushButton("Deselect All")
+        self._preview_select_all_btn.setStyleSheet("padding: 5px 12px; font-size: 12px;")
+        self._preview_select_all_btn.clicked.connect(self._toggle_all_preview_items)
+        filter_bar.addWidget(self._preview_select_all_btn)
+
+        filter_bar.addStretch()
+
+        self._preview_badges_lbl = QLabel("0 selected")
+        self._preview_badges_lbl.setObjectName("badgeInfo")
+        filter_bar.addWidget(self._preview_badges_lbl)
+
+        self._search_edit = QLineEdit()
+        self._search_edit.setPlaceholderText("Search filename...")
+        self._search_edit.setFixedWidth(200)
+        self._search_edit.textChanged.connect(self._populate_plan_cards)
+        filter_bar.addWidget(self._search_edit)
+        lay.addLayout(filter_bar)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+
+        self._preview_list_card = QFrame()
+        self._preview_list_card.setObjectName("card")
+        lc = QVBoxLayout(self._preview_list_card)
+        lc.setContentsMargins(8, 8, 8, 8)
+        self._plan_model = PlanListModel(self)
+        self._plan_model.selectionToggled.connect(self._on_plan_item_checked)
+        self._plan_list_view = PlanCardListView(self._plan_model, self)
+        self._plan_list_view.selectionModel().currentChanged.connect(self._on_preview_row_selected)
+        lc.addWidget(self._plan_list_view)
+
+        self._preview_player_card = QFrame()
+        self._preview_player_card.setObjectName("card")
+        pc = QVBoxLayout(self._preview_player_card)
+        pc.setContentsMargins(14, 14, 14, 14)
+        pc.setSpacing(8)
+        pt = QLabel("Media Inspector and Video Player")
+        pt.setObjectName("sectionTitle")
+        pc.addWidget(pt)
+        self._inline_preview = MediaPreviewWidget()
+        pc.addWidget(self._inline_preview, stretch=1)
+        self._inline_meta_lbl = QLabel("Click any photo or video card on the left to view or play it here.")
+        self._inline_meta_lbl.setWordWrap(True)
+        self._inline_meta_lbl.setObjectName("subheading")
+        pc.addWidget(self._inline_meta_lbl)
+
+        splitter.addWidget(self._preview_list_card)
+        splitter.addWidget(self._preview_player_card)
+        splitter.setSizes([720, 420])
+        lay.addWidget(splitter, stretch=1)
+
+        nav = QHBoxLayout()
+        back_btn = QPushButton("←  Back to Filters")
+        back_btn.clicked.connect(lambda: self._go_to_step(1))
+        self._review_conflicts_btn = QPushButton("Compare Conflicts Side-by-Side (0)")
+        self._review_conflicts_btn.setEnabled(False)
+        self._review_conflicts_btn.clicked.connect(self._open_conflict_review)
+        next_btn = QPushButton("Continue to Organize  →")
+        next_btn.setObjectName("primary")
+        next_btn.setMinimumHeight(40)
+        next_btn.clicked.connect(lambda: self._go_to_step(3))
+
+        nav.addWidget(back_btn)
+        nav.addStretch()
+        nav.addWidget(self._review_conflicts_btn)
+        nav.addWidget(next_btn)
+        lay.addLayout(nav)
+        return page
+
+    # ------------------------------------------------------------------ Page 4: Organize & Graphical Summary
+    def _build_page4_execute(self) -> QWidget:
+        wrapper = QWidget()
+        outer = QVBoxLayout(wrapper)
+        outer.setContentsMargins(24, 18, 24, 16)
+        outer.setSpacing(12)
+
+        scroll = QScrollArea()
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.viewport().setAutoFillBackground(False)
+        content = QWidget()
+        content.setAutoFillBackground(False)
+        lay = QVBoxLayout(content)
+        lay.setContentsMargins(0, 0, 8, 0)
+        lay.setSpacing(14)
+
+        # Graphical Summary Dashboard
+        self._summary_dashboard = OrganizeSummaryDashboard()
+        lay.addWidget(self._summary_dashboard)
+
+        # Two tall Option Button Stacks (NO dropdowns!)
+        stacks_row = QHBoxLayout()
+        stacks_row.setSpacing(14)
+
+        # Left Stack: Same-Name Different-File Policy
+        conflict_card = QFrame()
+        conflict_card.setObjectName("card")
+        cc = QVBoxLayout(conflict_card)
+        cc.setContentsMargins(16, 14, 16, 14)
+        cc.setSpacing(8)
+        ct = QLabel("When Same Filename Exists (Different Content)")
+        ct.setObjectName("sectionTitle")
+        cc.addWidget(ct)
+
+        self._conflict_stack_group = QButtonGroup(self)
+        self._conflict_stack_group.setExclusive(True)
+        self._conflict_btns: dict[ConflictPolicy, QPushButton] = {}
+        for pol, title, desc in (
+            (ConflictPolicy.DECISION_QUEUE, "Compare Side-by-Side", "Hold conflicts to inspect photos and play videos"),
+            (ConflictPolicy.OVERWRITE, "Overwrite Existing", "Replace destination file with incoming file"),
+            (ConflictPolicy.SKIP, "Skip Incoming", "Keep existing destination file untouched"),
+            (ConflictPolicy.RENAME, "Keep Both (_1, _2)", "Auto-rename incoming file so both stay"),
+        ):
+            btn = QPushButton(f"{title}\n{desc}")
+            btn.setObjectName("optionCard")
+            btn.setCheckable(True)
+            btn.setChecked(pol == self._conflict_policy)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _c=False, p=pol: self._select_conflict_policy(p))
+            self._conflict_stack_group.addButton(btn)
+            self._conflict_btns[pol] = btn
+            cc.addWidget(btn)
+        stacks_row.addWidget(conflict_card, stretch=1)
+
+        # Right Stack: 100% Identical SHA-256 Policy
+        exact_card = QFrame()
+        exact_card.setObjectName("card")
+        ec = QVBoxLayout(exact_card)
+        ec.setContentsMargins(16, 14, 16, 14)
+        ec.setSpacing(8)
+        et = QLabel("When SHA-256 Matches 100% Identically")
+        et.setObjectName("sectionTitle")
+        ec.addWidget(et)
+
+        self._exact_stack_group = QButtonGroup(self)
+        self._exact_stack_group.setExclusive(True)
+        self._exact_btns: dict[ExactMatchPolicy, QPushButton] = {}
+        for pol, title, desc in (
+            (ExactMatchPolicy.AUTO_SKIP, "Auto-Skip Identical (Safe)", "Skip byte-identical files automatically"),
+            (ExactMatchPolicy.FOLLOW_CONFLICT_POLICY, "Send to Next Stage / Review", "Let me review or apply rule on left"),
+            (ExactMatchPolicy.OVERWRITE, "Overwrite Even If Identical", "Replace destination file anyway"),
+        ):
+            btn = QPushButton(f"{title}\n{desc}")
+            btn.setObjectName("optionCard")
+            btn.setCheckable(True)
+            btn.setChecked(pol == self._exact_policy)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _c=False, p=pol: self._select_exact_policy(p))
+            self._exact_stack_group.addButton(btn)
+            self._exact_btns[pol] = btn
+            ec.addWidget(btn)
+
+        self._preserve_ts_chk = QCheckBox("Preserve original file creation/modified timestamps")
+        self._preserve_ts_chk.setChecked(True)
+        ec.addSpacing(4)
+        ec.addWidget(self._preserve_ts_chk)
+        ec.addStretch()
+        stacks_row.addWidget(exact_card, stretch=1)
+
+        self._organize_stacks_row_widget = QWidget()
+        self._organize_stacks_row_widget.setLayout(stacks_row)
+        lay.addWidget(self._organize_stacks_row_widget)
+
+        # Collapsible raw activity log drawer
+        log_hdr = QHBoxLayout()
+        self._toggle_log_btn = QPushButton("Show Detailed Log")
+        self._toggle_log_btn.setStyleSheet("padding: 5px 12px; font-size: 12px;")
+        self._toggle_log_btn.clicked.connect(self._toggle_log_drawer)
+        log_hdr.addWidget(self._toggle_log_btn)
+        log_hdr.addStretch()
+        lay.addLayout(log_hdr)
+
+        self._log_edit = QPlainTextEdit()
+        self._log_edit.setReadOnly(True)
+        self._log_edit.setMinimumHeight(140)
+        self._log_edit.setVisible(False)
+        lay.addWidget(self._log_edit)
+
+        scroll.setWidget(content)
+        outer.addWidget(scroll, stretch=1)
+
+        nav = QHBoxLayout()
+        back_btn = QPushButton("←  Back to Preview")
+        back_btn.clicked.connect(lambda: self._go_to_step(2))
+        self._open_out_btn = QPushButton("Open Output Folder")
+        self._open_out_btn.clicked.connect(self._open_output_folder)
+        self._execute_btn = QPushButton("Start Sorting Now")
+        self._execute_btn.setObjectName("success")
+        self._execute_btn.setMinimumHeight(42)
+        self._execute_btn.setMinimumWidth(220)
+        self._execute_btn.setEnabled(False)
+        self._execute_btn.clicked.connect(self._start_execute)
+
+        nav.addWidget(back_btn)
+        nav.addStretch()
+        nav.addWidget(self._open_out_btn)
+        nav.addWidget(self._execute_btn)
+        outer.addLayout(nav)
+        return wrapper
+
+    # ------------------------------------------------------------------ Step Navigation & Themes
+    def _go_to_step(self, step: int) -> None:
+        if step != 2:
+            self._inline_preview.release_media()
+
+        self._current_step = step
+        self._pages.setCurrentIndex(step)
+
+        hints = [
+            "Folders & Layout",
+            "Filter & Timeline",
+            "Preview & Media Player",
+            "Organize & Summary",
+        ]
+        self._titlebar.set_step_hint(hints[step])
+
+        for idx, btn in enumerate(self._nav_buttons):
+            btn.setProperty("active", "true" if idx == step else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+        self._sync_rail_icons()
+
+    def _toggle_theme(self) -> None:
+        cur = self._settings.value("ui_theme_v2", "offwhite")
+        nxt = "dark" if cur != "dark" else "offwhite"
+        self._apply_theme(nxt)
+        self._act_dark.setChecked(nxt == "dark")
+        self._act_light.setChecked(nxt != "dark")
+
+    def _apply_theme(self, theme_name: str) -> None:
+        self._settings.setValue("ui_theme_v2", theme_name)
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(DARK_STYLESHEET if theme_name == "dark" else OFFWHITE_STYLESHEET)
+        self._sync_theme_visuals()
+
+    def _sync_theme_visuals(self) -> None:
+        is_dark = self._settings.value("ui_theme_v2", "offwhite") == "dark"
+        self._titlebar.update_theme_icons(is_dark)
+        self._plan_list_view.set_dark_mode(is_dark)
+        self._timeline_card.set_dark_mode(is_dark)
+        self._chart_card.set_dark_mode(is_dark)
+        self._summary_dashboard.set_dark_mode(is_dark)
+        self._sync_rail_icons()
+
+    def _sync_rail_icons(self) -> None:
+        is_dark = self._settings.value("ui_theme_v2", "offwhite") == "dark"
+        muted = "#92a099" if is_dark else "#626e68"
+        active = "#a7e3ce" if is_dark else "#145942"
+        for idx, btn in enumerate(self._nav_buttons):
+            icon_name = self._rail_meta[idx][0]
+            color = active if idx == self._current_step else muted
+            btn.setIcon(svg_icon(icon_name, color, 22))
+        self._guide_rail_btn.setIcon(svg_icon("book", muted, 19))
+        self._about_rail_btn.setIcon(svg_icon("info", muted, 19))
+
+    # ------------------------------------------------------------------ Guide, Tour & Dialogs
+    def _open_visual_guide(self) -> None:
+        dlg = GuideDialog(parent=self)
+        dlg.startInteractiveTour.connect(self._start_interactive_tour)
+        dlg.exec()
+
+    def _start_interactive_tour(self) -> None:
+        if self._tour is not None:
+            self._tour.finish()
+            self._tour = None
+
+        steps: list[TourStep] = [
+            TourStep(
+                "Choose Input & Output Folders",
+                "Select your messy source folder and your destination archive. Existing files in Output are safely verified with SHA-256.",
+                lambda: self._folder_card,
+                lambda: self._go_to_step(0),
+            ),
+            TourStep(
+                "Copy vs. Move & Folder Format",
+                "Choose Copy (safe default) or Move, test safely with Test Mode, and pick clean folder names like 2026/June.",
+                lambda: self._layout_card,
+                lambda: self._go_to_step(0),
+            ),
+            TourStep(
+                "Scan Your Media",
+                "MomentSort uses its built-in high-speed ExifTool engine to inspect all photos and videos and moves automatically to Filters.",
+                lambda: self._scan_btn,
+                lambda: self._go_to_step(0),
+            ),
+        ]
+
+        if self._nav_buttons[1].isEnabled():
+            steps.extend(
+                [
+                    TourStep(
+                        "Timeline Date Range Slider",
+                        "Drag the left and right handles across the histogram to sort only memories from a specific date span.",
+                        lambda: self._timeline_card,
+                        lambda: self._go_to_step(1),
+                    ),
+                    TourStep(
+                        "File Format & Dynamic Junk Pills",
+                        "Click pills to toggle file formats. Junk categories only appear if screenshots, .trush, or system files are found.",
+                        lambda: self._ext_card,
+                        lambda: self._go_to_step(1),
+                    ),
+                    TourStep(
+                        "Capture Date Breakdown",
+                        "Shows how many files use Camera Date Taken versus fallback tiers. Uncheck a fallback tier if you only want camera-dated photos.",
+                        lambda: self._tier_card,
+                        lambda: self._go_to_step(1),
+                    ),
+                ]
+            )
+
+        if self._nav_buttons[2].isEnabled():
+            steps.extend(
+                [
+                    TourStep(
+                        "Interactive Preview Cards",
+                        "Filter by Photos, Videos, Identical, or Conflicts, and check or uncheck any card to include or exclude it.",
+                        lambda: self._preview_list_card,
+                        lambda: self._go_to_step(2),
+                    ),
+                    TourStep(
+                        "Built-in Image & Video Player",
+                        "Click any card on the left to inspect photos or play videos directly inside MomentSort before organizing.",
+                        lambda: self._preview_player_card,
+                        lambda: self._go_to_step(2),
+                    ),
+                    TourStep(
+                        "Graphical Summary & Stacked Rules",
+                        "Review exact input, excluded, copy/move, and identical charts, pick stacked rules, and run!",
+                        lambda: self._summary_dashboard,
+                        lambda: self._go_to_step(3),
+                    ),
+                ]
+            )
+
+        self._tour = TourOverlay(self.centralWidget(), steps)
+        self._tour.show()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self._tour is not None and self._tour.isVisible():
+            self._tour.setGeometry(self.centralWidget().rect())
+
+    def _open_about_dialog(self) -> None:
+        AboutDialog(
+            exiftool_custom_path=self._exiftool_custom_path,
+            exiftool_version=self._exiftool_version,
+            parent=self,
+        ).exec()
+
+    def _open_diagnostic_log(self) -> None:
+        log_path = get_log_file_path()
+        if not log_path.exists():
+            configure_logging().info("Diagnostic log initialized.")
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(log_path.resolve())))
+
+    def _open_logs_folder(self) -> None:
+        out_text = self._output_edit.text().strip()
+        if not out_text:
+            QMessageBox.information(self, "Logs Folder", "Select an Output Folder first.")
+            return
+        logs_dir = Path(out_text) / ".momentsort_logs"
+        target = logs_dir if logs_dir.is_dir() else Path(out_text)
+        if not target.exists():
+            QMessageBox.information(self, "Logs Folder", f"Folder does not exist yet:\n{target}")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(target.resolve())))
+
+    def _open_output_folder(self) -> None:
+        out_text = self._output_edit.text().strip()
+        if out_text and Path(out_text).exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(out_text).resolve())))
+
+    def _toggle_log_drawer(self) -> None:
+        vis = not self._log_edit.isVisible()
+        self._log_edit.setVisible(vis)
+        self._toggle_log_btn.setText("Hide Detailed Log" if vis else "Show Detailed Log")
+
+    # ------------------------------------------------------------------ Profiles & Settings
+    def _save_profile_json(self) -> None:
+        chosen, _ = QFileDialog.getSaveFileName(
+            self, "Save MomentSort Profile", "momentsort-profile.json", "JSON Files (*.json)"
+        )
+        if not chosen:
+            return
+        data = {
+            "input_dir": self._input_edit.text().strip(),
+            "output_dir": self._output_edit.text().strip(),
+            "recursive": self._recursive_chk.isChecked(),
+            "operation_mode": "move" if self._move_radio.isChecked() else "copy",
+            "dry_run": self._dry_run_chk.isChecked(),
+            "folder_template": self._template_edit.text().strip(),
+            "unknown_folder": self._unknown_edit.text().strip(),
+            "ignore_patterns": self._ignore_chips.selected_keys(),
+            "included_extensions": self._ext_chips.selected_keys(),
+            "conflict_policy": self._conflict_policy.value,
+            "exact_match_policy": self._exact_policy.value,
+            "preserve_timestamps": self._preserve_ts_chk.isChecked(),
+        }
+        Path(chosen).write_text(json.dumps(data, indent=2), encoding="utf-8")
+        self._log(f"Saved profile to {chosen}")
+
+    def _load_profile_json(self) -> None:
+        chosen, _ = QFileDialog.getOpenFileName(
+            self, "Load MomentSort Profile", "", "JSON Files (*.json)"
+        )
+        if not chosen:
+            return
+        try:
+            data = json.loads(Path(chosen).read_text(encoding="utf-8"))
+        except Exception as exc:
+            QMessageBox.critical(self, "Load Profile Failed", str(exc))
+            return
+
+        self._input_edit.setText(data.get("input_dir", ""))
+        self._output_edit.setText(data.get("output_dir", ""))
+        self._recursive_chk.setChecked(bool(data.get("recursive", True)))
+        if data.get("operation_mode") == "move":
+            self._move_radio.setChecked(True)
+        else:
+            self._copy_radio.setChecked(True)
+        self._dry_run_chk.setChecked(bool(data.get("dry_run", False)))
+        self._set_template_value(data.get("folder_template", "{YYYY}/{MMMM}"))
+        self._unknown_edit.setText(data.get("unknown_folder", "Unknown_Date"))
+        if isinstance(data.get("ignore_patterns"), list):
+            self._ignore_chips.set_selected_keys(set(data["ignore_patterns"]))
+        if isinstance(data.get("included_extensions"), list):
+            self._ext_chips.set_selected_keys(set(data["included_extensions"]))
+        self._preserve_ts_chk.setChecked(bool(data.get("preserve_timestamps", True)))
+        self._log(f"Loaded profile from {chosen}")
+
+    def _reset_settings(self) -> None:
+        self._settings.clear()
+        self._set_template_value("{YYYY}/{MMMM}")
+        self._unknown_edit.setText("Unknown_Date")
+        self._copy_radio.setChecked(True)
+        self._dry_run_chk.setChecked(False)
+        self._preserve_ts_chk.setChecked(True)
+        self._select_conflict_policy(ConflictPolicy.DECISION_QUEUE, rebuild=False)
+        self._select_exact_policy(ExactMatchPolicy.AUTO_SKIP, rebuild=False)
+        self._apply_theme("offwhite")
+        self._act_light.setChecked(True)
+        self._log("Settings reset to defaults.")
+
+    def _set_template_value(self, tpl: str) -> None:
+        self._template_edit.setText(tpl)
+        idx = self._preset_combo.findData(tpl)
+        if idx >= 0:
+            self._preset_combo.setCurrentIndex(idx)
+        else:
+            self._preset_combo.setCurrentIndex(self._preset_combo.count() - 1)
+
+    def _load_settings(self) -> None:
+        self._input_edit.setText(self._settings.value("input_dir", ""))
+        self._output_edit.setText(self._settings.value("output_dir", ""))
+        saved_tpl = self._settings.value("folder_template", "{YYYY}/{MMMM}")
+        self._set_template_value(saved_tpl)
+        self._unknown_edit.setText(self._settings.value("unknown_folder", "Unknown_Date"))
+
+    def _save_settings(self) -> None:
+        self._settings.setValue("input_dir", self._input_edit.text().strip())
+        self._settings.setValue("output_dir", self._output_edit.text().strip())
+        self._settings.setValue("folder_template", self._template_edit.text().strip())
+        self._settings.setValue("unknown_folder", self._unknown_edit.text().strip())
+        if self._exiftool_custom_path:
+            self._settings.setValue("exiftool_path", self._exiftool_custom_path)
+
+    def _log(self, text: str) -> None:
+        self._log_edit.appendPlainText(text)
+        configure_logging().info(text)
+
+    def _set_busy(self, busy: bool) -> None:
+        self._scan_btn.setEnabled(not busy)
+        self._to_preview_btn.setEnabled((not busy) and (self._scan_result is not None))
+        self._execute_btn.setEnabled((not busy) and bool(self._plan))
+
+    # ------------------------------------------------------------------ Helpers & Dynamic Filtering
+    def _browse_input(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(self, "Select Input Folder", self._input_edit.text())
+        if chosen:
+            self._input_edit.setText(chosen)
+
+    def _browse_output(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(self, "Select Output Folder", self._output_edit.text())
+        if chosen:
+            self._output_edit.setText(chosen)
+
+    def _browse_exiftool(self) -> None:
+        chosen, _ = QFileDialog.getOpenFileName(
+            self, "Locate ExifTool Executable", "", "ExifTool (exiftool.exe);;All Files (*)"
+        )
+        if chosen:
+            self._exiftool_custom_path = chosen
+            self._settings.setValue("exiftool_path", chosen)
+
+    def _on_preset_changed(self) -> None:
+        data = self._preset_combo.currentData()
+        if data and data != "__CUSTOM__":
+            self._template_edit.setText(data)
+
+    def _update_template_preview(self) -> None:
+        ok, preview = validate_folder_template(self._template_edit.text())
+        if ok:
+            self._template_preview_lbl.setObjectName("badgeInfo")
+            self._template_preview_lbl.setText(f"Example Output Path:   <Output>/{preview}/IMG_001.jpg")
+        else:
+            self._template_preview_lbl.setObjectName("badgeWarn")
+            self._template_preview_lbl.setText(f"Invalid template: {preview}")
+        self._template_preview_lbl.style().unpolish(self._template_preview_lbl)
+        self._template_preview_lbl.style().polish(self._template_preview_lbl)
+
+    def _select_media_extensions_only(self) -> None:
+        if not self._scan_result:
+            return
+        media = {ext for ext in self._scan_result.extension_counts if ext in COMMON_MEDIA_EXTENSIONS}
+        self._ext_chips.set_selected_keys(media)
+
+    def _toggle_all_extensions(self) -> None:
+        self._ext_chips.select_all(not self._ext_chips.has_any_selected())
+
+    def _toggle_all_ignores(self) -> None:
+        self._ignore_chips.select_all(not self._ignore_chips.has_any_selected())
+
+    def _sync_chip_toggle_labels(self) -> None:
+        self._ext_toggle_btn.setText("Deselect All" if self._ext_chips.has_any_selected() else "Select All")
+        has_ign_chips = bool(self._ignore_chips._chips)
+        self._ignore_toggle_btn.setVisible(has_ign_chips)
+        if has_ign_chips:
+            self._ignore_toggle_btn.setText(
+                "Disable All" if self._ignore_chips.has_any_selected() else "Enable All"
+            )
+
+    def _get_active_filtered_files(self) -> list:
+        """Return files matching current extension and ignore chip selections."""
+        if not self._scan_result:
+            return []
+        allowed = set(self._ext_chips.selected_keys())
+        ign = self._ignore_chips.selected_keys()
+        if not allowed:
+            return []
+        return [
+            f
+            for f in self._scan_result.files
+            if f.extension.lower() in allowed and not (ign and matches_ignore_pattern(f.relative_path, ign))
+        ]
+
+    def _enabled_tiers_set(self) -> set[DateTier]:
+        if not self._tier_checkboxes:
+            return set(DateTier)
+        return {tier for tier, chk in self._tier_checkboxes.items() if chk.isChecked()}
+
+    def _rebuild_tier_cards(self) -> None:
+        """Show mutually exclusive non-zero capture date tiers with clear checkboxes."""
+        if not self._scan_result:
+            return
+        prev_checked = {tier: chk.isChecked() for tier, chk in self._tier_checkboxes.items()}
+
+        while self._tier_rows_layout.count():
+            child = self._tier_rows_layout.takeAt(0)
+            if child.widget():
+                child.widget().deleteLater()
+        self._tier_checkboxes.clear()
+
+        active_files = self._get_active_filtered_files()
+        summaries = compute_tier_summaries(active_files)
+        if not summaries:
+            empty = QLabel("No files match the active format and ignore filters.")
+            empty.setObjectName("subheading")
+            self._tier_rows_layout.addWidget(empty)
+            return
+
+        total = len(active_files)
+        for s in summaries:
+            row = QFrame()
+            row.setStyleSheet(
+                "border: 1px solid rgba(128,140,134,0.22); border-radius: 8px; padding: 6px 10px;"
+            )
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(6, 4, 6, 4)
+
+            chk = QCheckBox(f"{s.display_name}")
+            chk.setChecked(prev_checked.get(s.tier, True))
+            chk.setStyleSheet("font-weight: 600;")
+            chk.toggled.connect(lambda _v: self._refresh_timeline_dates())
+
+            desc = QLabel(s.description)
+            desc.setObjectName("subheading")
+
+            cnt_txt = f"{s.file_count}/{total} files"
+            if s.gps_matched_count > 0:
+                cnt_txt += f"  •  {s.gps_matched_count} GPS verified"
+            cnt_lbl = QLabel(cnt_txt)
+            cnt_lbl.setObjectName("badgeInfo")
+
+            rl.addWidget(chk)
+            rl.addSpacing(8)
+            rl.addWidget(desc, stretch=1)
+            rl.addWidget(cnt_lbl)
+            self._tier_rows_layout.addWidget(row)
+            self._tier_checkboxes[s.tier] = chk
+
+    def _on_filter_criteria_changed(self) -> None:
+        known = {pat for _lbl, pat, _d in IGNORE_PRESET_ITEMS}
+        self._custom_ignore_keys |= set(self._ignore_chips._chips.keys()) - known
+        self._sync_chip_toggle_labels()
+        self._rebuild_tier_cards()
+        self._refresh_timeline_dates()
+
+    def _select_conflict_policy(self, pol: ConflictPolicy, rebuild: bool = True) -> None:
+        self._conflict_policy = pol
+        for k, btn in self._conflict_btns.items():
+            btn.setChecked(k == pol)
+        if rebuild and self._scan_result and self._plan:
+            self._start_plan(advance_to_preview=False)
+
+    def _select_exact_policy(self, pol: ExactMatchPolicy, rebuild: bool = True) -> None:
+        self._exact_policy = pol
+        for k, btn in self._exact_btns.items():
+            btn.setChecked(k == pol)
+        if rebuild and self._scan_result and self._plan:
+            self._start_plan(advance_to_preview=False)
+
+    def _build_config(self) -> Optional[SortConfig]:
+        in_dir = Path(self._input_edit.text().strip())
+        out_dir = Path(self._output_edit.text().strip())
+        if not in_dir.is_dir():
+            QMessageBox.warning(self, "Invalid Input", "Please select a valid Input Folder.")
+            return None
+        if not str(out_dir):
+            QMessageBox.warning(self, "Invalid Output", "Please select an Output Folder.")
+            return None
+
+        ok, msg = validate_folder_template(self._template_edit.text())
+        if not ok:
+            QMessageBox.warning(self, "Invalid Folder Template", msg)
+            return None
+
+        d_from, d_to = self._timeline_card.selected_range()
+        mode = OperationMode.MOVE if self._move_radio.isChecked() else OperationMode.COPY
+        return SortConfig(
+            input_dir=in_dir,
+            output_dir=out_dir,
+            recursive=self._recursive_chk.isChecked(),
+            operation_mode=mode,
+            folder_template=self._template_edit.text().strip(),
+            unknown_folder=self._unknown_edit.text().strip() or "Unknown_Date",
+            included_extensions=self._ext_chips.selected_keys(),
+            ignore_patterns=self._ignore_chips.selected_keys(),
+            enabled_tiers=self._enabled_tiers_set(),
+            tag_priority=[],
+            conflict_policy=self._conflict_policy,
+            exact_match_policy=self._exact_policy,
+            date_from=d_from,
+            date_to=d_to,
+            include_undated=self._timeline_card.include_undated(),
+            dry_run=self._dry_run_chk.isChecked(),
+            preserve_timestamps=self._preserve_ts_chk.isChecked(),
+        )
+
+    # ------------------------------------------------------------------ Scan -> Step 2
+    def _start_scan(self) -> None:
+        in_text = self._input_edit.text().strip()
+        if not in_text or not Path(in_text).is_dir():
+            QMessageBox.warning(self, "Invalid Input", "Please select a valid Input Folder first.")
+            return
+        if not self._output_edit.text().strip():
+            QMessageBox.warning(self, "Invalid Output", "Please select an Output Folder first.")
+            return
+
+        self._save_settings()
+        out_dir = Path(self._output_edit.text().strip())
+        self._plan = []
+        self._last_summary = None
+        self._set_busy(True)
+        self._progress_bar.setRange(0, 0)
+        self._status_lbl.setText("Scanning input folder and reading camera metadata...")
+        self._log(f"Scanning {in_text}...")
+
+        worker = _ScanWorker(
+            input_dir=Path(in_text),
+            output_dir=out_dir,
+            recursive=self._recursive_chk.isChecked(),
+            exiftool_path=self._exiftool_custom_path,
+        )
+        worker.progress.connect(self._on_scan_progress)
+        worker.finished_scan.connect(self._on_scan_finished)
+        worker.failed.connect(self._on_worker_error)
+        self._worker = worker
+        worker.start()
+
+    def _on_scan_progress(self, msg: str, done: int, total: int) -> None:
+        self._status_lbl.setText(msg)
+        if total > 0:
+            self._progress_bar.setRange(0, total)
+            self._progress_bar.setValue(done)
+
+    def _on_scan_finished(self, result: ScanResult) -> None:
+        self._scan_result = result
+        self._exiftool_version = result.exiftool_version
+        self._progress_bar.setRange(0, 100)
+        self._progress_bar.setValue(100)
+
+        ext_items: list[tuple[str, str, bool]] = [
+            (ext, f"{ext.upper()} ({count})", ext in COMMON_MEDIA_EXTENSIONS)
+            for ext, count in result.extension_counts.items()
+        ]
+        self._ext_chips.blockSignals(True)
+        self._ext_chips.set_items(ext_items)
+        self._ext_chips.blockSignals(False)
+
+        # Dynamic junk list: ONLY show junk patterns that actually matched files in this folder!
+        prev_selected = set(self._ignore_chips.selected_keys())
+        ign_items: list[tuple[str, str, bool]] = []
+        for label, pat, default_on in IGNORE_PRESET_ITEMS:
+            hits = sum(1 for f in result.files if matches_ignore_pattern(f.relative_path, [pat]))
+            if hits > 0:
+                short_lbl = label.split(" (")[0]
+                checked = (pat in prev_selected) if prev_selected else default_on
+                ign_items.append((pat, f"{short_lbl} ({hits})", checked))
+        known = {pat for _lbl, pat, _d in IGNORE_PRESET_ITEMS}
+        for custom in sorted((prev_selected - known) | self._custom_ignore_keys):
+            hits = sum(1 for f in result.files if matches_ignore_pattern(f.relative_path, [custom]))
+            ign_items.append((custom, f"{custom} ({hits})" if hits else custom, True))
+
+        self._ignore_chips.blockSignals(True)
+        self._ignore_chips.set_items(ign_items)
+        self._ignore_chips.blockSignals(False)
+        self._no_junk_lbl.setVisible(len(ign_items) == 0)
+
+        self._tier_checkboxes.clear()
+        self._on_filter_criteria_changed()
+
+        self._nav_buttons[1].setEnabled(True)
+        self._set_busy(False)
+        self._status_lbl.setText(f"Scanned {len(result.files)} files. Adjust filters or timeline, then click Build Preview.")
+        self._log(f"Scanned {len(result.files)} files across {len(result.extension_counts)} extensions.")
+        self._go_to_step(1)
+
+    def _refresh_timeline_dates(self) -> None:
+        if not self._scan_result:
+            return
+        active_files = self._get_active_filtered_files()
+        enabled_tiers = self._enabled_tiers_set()
+        dates: list[date] = [
+            f.best_date.date()
+            for f in active_files
+            if f.best_tier in enabled_tiers and f.best_date is not None
+        ]
+        self._timeline_card.set_dates(dates)
+        self._update_live_filter_stats()
+
+    def _update_live_filter_stats(self) -> None:
+        if not self._scan_result:
+            return
+        allowed = set(self._ext_chips.selected_keys())
+        ign = self._ignore_chips.selected_keys()
+        enabled_tiers = self._enabled_tiers_set()
+        d_from, d_to = self._timeline_card.selected_range()
+        keep_undated = self._timeline_card.include_undated()
+
+        total = len(self._scan_result.files)
+        photos = videos = other = selected = ignored_cnt = 0
+
+        for f in self._scan_result.files:
+            ext = f.extension.lower()
+            if ext in COMMON_PHOTO_EXTENSIONS:
+                photos += 1
+            elif ext in COMMON_VIDEO_EXTENSIONS:
+                videos += 1
+            else:
+                other += 1
+
+            if (not allowed or ext not in allowed) or (ign and matches_ignore_pattern(f.relative_path, ign)):
+                ignored_cnt += 1
+                continue
+
+            if f.best_tier not in enabled_tiers:
+                ignored_cnt += 1
+                continue
+
+            if d_from is not None or d_to is not None or not keep_undated:
+                if f.best_date is None:
+                    if not keep_undated:
+                        ignored_cnt += 1
+                        continue
+                elif d_from is not None and d_to is not None:
+                    d_only = f.best_date.date()
+                    if d_only < d_from or d_only > d_to:
+                        ignored_cnt += 1
+                        continue
+            selected += 1
+
+        self._chart_card.update_counts(
+            total=total,
+            photos=photos,
+            videos=videos,
+            other=other,
+            selected=selected,
+            ignored=ignored_cnt,
+        )
+
+    # ------------------------------------------------------------------ Plan -> Step 3
+    def _start_plan_and_advance(self) -> None:
+        if not self._ext_chips.selected_keys():
+            QMessageBox.information(
+                self,
+                "No File Formats Selected",
+                "Select at least one file format pill (such as JPG or MP4) before building the preview.",
+            )
+            return
+        self._start_plan(advance_to_preview=True)
+
+    def _start_plan(self, advance_to_preview: bool) -> None:
+        if not self._scan_result:
+            return
+        config = self._build_config()
+        if not config:
+            return
+        self._save_settings()
+        self._advance_after_plan = advance_to_preview
+
+        self._set_busy(True)
+        self._progress_bar.setRange(0, max(1, len(self._scan_result.files)))
+        self._progress_bar.setValue(0)
+        self._status_lbl.setText("Checking existing files via fast fingerprint + SHA-256...")
+
+        worker = _PlanWorker(self._scan_result.files, config)
+        worker.progress.connect(self._on_plan_progress)
+        worker.finished_plan.connect(self._on_plan_finished)
+        worker.failed.connect(self._on_worker_error)
+        self._worker = worker
+        worker.start()
+
+    def _on_plan_progress(self, done: int, total: int) -> None:
+        self._progress_bar.setRange(0, max(1, total))
+        self._progress_bar.setValue(done)
+
+    def _on_plan_finished(self, plan: list[SortPlanItem]) -> None:
+        prev_included = {it.source_file.path: it.included for it in self._plan}
+        for it in plan:
+            if it.source_file.path in prev_included:
+                it.included = prev_included[it.source_file.path]
+        self._plan = plan
+        self._progress_bar.setRange(0, 100)
+        self._progress_bar.setValue(100)
+        self._refresh_plan_summary_and_cards()
+        self._nav_buttons[2].setEnabled(True)
+        self._nav_buttons[3].setEnabled(True)
+        self._set_busy(False)
+
+        pending = sum(1 for p in plan if p.action == "conflict_pending")
+        self._status_lbl.setText(f"Preview ready: {len(plan)} items ({pending} conflicts).")
+        self._log(f"Built plan for {len(plan)} files ({pending} pending conflicts).")
+
+        if getattr(self, "_advance_after_plan", False):
+            self._go_to_step(2)
+
+    def _set_preview_filter(self, mode_key: str) -> None:
+        self._preview_filter_mode = mode_key
+        for k, pill in self._filter_pills.items():
+            pill.blockSignals(True)
+            pill.setChecked(k == mode_key)
+            pill.blockSignals(False)
+        self._populate_plan_cards()
+
+    def _toggle_all_preview_items(self) -> None:
+        visible = self._plan_model._items
+        if not visible:
+            return
+        target_state = not any(it.included for it in visible)
+        for it in visible:
+            it.included = target_state
+        self._plan_model.set_items(visible)
+        self._on_plan_item_checked()
+
+    def _on_plan_item_checked(self) -> None:
+        self._refresh_plan_counts_only()
+
+    def _refresh_plan_counts_only(self) -> None:
+        counts = {
+            "included": 0,
+            "copy_move": 0,
+            "overwrite": 0,
+            "rename": 0,
+            "skip_identical": 0,
+            "skip_conflict": 0,
+            "conflict_pending": 0,
+            "photos": 0,
+            "videos": 0,
+        }
+        dated_list: list[date] = []
+        for item in self._plan:
+            ext = item.source_file.extension.lower()
+            if ext in COMMON_PHOTO_EXTENSIONS:
+                counts["photos"] += 1
+            elif ext in COMMON_VIDEO_EXTENSIONS:
+                counts["videos"] += 1
+            if item.resolved_date is not None:
+                dated_list.append(item.resolved_date.date())
+            if not item.included:
+                continue
+            counts["included"] += 1
+            if item.action in ("copy", "move"):
+                counts["copy_move"] += 1
+            elif item.action in counts:
+                counts[item.action] += 1
+
+        self._filter_pills["all"].setText(f"All ({len(self._plan)})")
+        self._filter_pills["photos"].setText(f"Photos ({counts['photos']})")
+        self._filter_pills["videos"].setText(f"Videos ({counts['videos']})")
+        self._filter_pills["identical"].setText(f"Identical ({counts['skip_identical']})")
+        self._filter_pills["conflicts"].setText(f"Conflicts ({counts['conflict_pending']})")
+
+        self._preview_badges_lbl.setText(f"{counts['included']} of {len(self._plan)} selected")
+        any_vis_checked = any(it.included for it in self._plan_model._items)
+        self._preview_select_all_btn.setText("Deselect All" if any_vis_checked else "Select All")
+
+        total_input = len(self._scan_result.files) if self._scan_result else len(self._plan)
+        transfer_cnt = counts["copy_move"] + counts["overwrite"] + counts["rename"]
+        excluded_cnt = max(0, total_input - counts["included"]) + counts["skip_conflict"]
+        action_lbl = "Move" if self._move_radio.isChecked() else "Copy"
+        if dated_list:
+            span_txt = f"{min(dated_list).isoformat()}  →  {max(dated_list).isoformat()}"
+        else:
+            span_txt = "No dated files"
+
+        self._summary_dashboard.update_summary(
+            total_input=total_input,
+            excluded=excluded_cnt,
+            copied_or_moved=transfer_cnt,
+            identical=counts["skip_identical"],
+            conflicts=counts["conflict_pending"],
+            action_label=action_lbl,
+            date_span_text=span_txt,
+        )
+
+        self._review_conflicts_btn.setText(f"Compare Conflicts Side-by-Side ({counts['conflict_pending']})")
+        self._review_conflicts_btn.setEnabled(counts["conflict_pending"] > 0)
+        self._execute_btn.setEnabled(counts["included"] > 0)
+
+    def _refresh_plan_summary_and_cards(self) -> None:
+        self._populate_plan_cards()
+        self._refresh_plan_counts_only()
+
+    def _populate_plan_cards(self) -> None:
+        mode = self._preview_filter_mode
+        q = self._search_edit.text().strip().lower()
+        rows: list[SortPlanItem] = []
+        for item in self._plan:
+            ext = item.source_file.extension.lower()
+            if mode == "photos" and ext not in COMMON_PHOTO_EXTENSIONS:
+                continue
+            if mode == "videos" and ext not in COMMON_VIDEO_EXTENSIONS:
+                continue
+            if mode == "identical" and item.action != "skip_identical":
+                continue
+            if mode == "conflicts" and item.action != "conflict_pending":
+                continue
+            if q and q not in item.source_file.path.name.lower():
+                continue
+            rows.append(item)
+
+        self._plan_model.set_items(rows)
+        any_vis_checked = any(it.included for it in rows)
+        self._preview_select_all_btn.setText("Deselect All" if any_vis_checked else "Select All")
+
+    def _on_preview_row_selected(self, current, _previous) -> None:
+        if not current.isValid():
+            return
+        item = self._plan_model.item_at(current.row())
+        if item is None:
+            return
+        self._inline_preview.load_file(item.source_file.path)
+        size_kb = item.source_file.size_bytes / 1024.0
+        size_txt = f"{size_kb / 1024.0:.2f} MB" if size_kb >= 1024 else f"{size_kb:.1f} KB"
+        dt_txt = item.resolved_date.strftime("%Y-%m-%d %H:%M:%S") if item.resolved_date else "Unknown"
+        self._inline_meta_lbl.setText(
+            f"<b>{item.source_file.path.name}</b> ({size_txt})<br>"
+            f"<b>Date:</b> {dt_txt} ({item.date_source})<br>"
+            f"<b>Target:</b> {item.dest_path}"
+        )
+
+    # ------------------------------------------------------------------ Conflict Review & Execute
+    def _open_conflict_review(self) -> bool:
+        self._inline_preview.release_media()
+        conflicts = [
+            item.conflict
+            for item in self._plan
+            if item.included and item.action == "conflict_pending" and item.conflict is not None
+        ]
+        if not conflicts:
+            return True
+
+        dlg = ConflictReviewDialog(conflicts, parent=self)
+        if dlg.exec() == ConflictReviewDialog.DialogCode.Accepted:
+            apply_conflict_decisions(self._plan)
+            self._refresh_plan_summary_and_cards()
+            self._log(f"Resolved {len(conflicts)} conflicts via Side-by-Side Comparison.")
+            return True
+        return False
+
+    def _start_execute(self) -> None:
+        if not self._plan:
+            return
+        config = self._build_config()
+        if not config:
+            return
+
+        self._inline_preview.release_media()
+        if any(item.included and item.action == "conflict_pending" for item in self._plan):
+            if not self._open_conflict_review():
+                self._log("Execution cancelled during conflict review.")
+                return
+
+        if config.operation_mode == OperationMode.MOVE and not config.dry_run:
+            reply = QMessageBox.question(
+                self,
+                "Confirm Move Operation",
+                "You selected MOVE mode (selected original files will be moved out of the Input folder).\nContinue?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+
+        self._set_busy(True)
+        self._progress_bar.setRange(0, max(1, len(self._plan)))
+        self._progress_bar.setValue(0)
+        self._status_lbl.setText("Organizing files...")
+
+        worker = _ExecuteWorker(self._plan, config)
+        worker.progress.connect(self._on_exec_progress)
+        worker.finished_exec.connect(self._on_exec_finished)
+        worker.failed.connect(self._on_worker_error)
+        self._worker = worker
+        worker.start()
+
+    def _on_exec_progress(self, done: int, total: int, msg: str) -> None:
+        self._progress_bar.setRange(0, max(1, total))
+        self._progress_bar.setValue(done)
+        self._status_lbl.setText(f"[{done}/{total}] {msg}")
+
+    def _on_exec_finished(self, summary: ExecutionSummary) -> None:
+        self._last_summary = summary
+        self._set_busy(False)
+        self._progress_bar.setValue(self._progress_bar.maximum())
+
+        total_input = len(self._scan_result.files) if self._scan_result else len(self._plan)
+        transferred = summary.copied + summary.moved + summary.overwritten + summary.renamed
+        excluded = max(0, total_input - transferred - summary.skipped_identical)
+        dated_list = [
+            it.resolved_date.date() for it in self._plan if it.resolved_date is not None
+        ]
+        span_txt = (
+            f"{min(dated_list).isoformat()}  →  {max(dated_list).isoformat()}"
+            if dated_list
+            else "No dated files"
+        )
+        action_lbl = "Moved" if self._move_radio.isChecked() else "Copied"
+        self._summary_dashboard.update_summary(
+            total_input=total_input,
+            excluded=excluded,
+            copied_or_moved=transferred,
+            identical=summary.skipped_identical,
+            conflicts=len(summary.errors),
+            action_label=action_lbl,
+            date_span_text=span_txt,
+        )
+
+        dry_note = " (TEST MODE — no files changed)" if self._dry_run_chk.isChecked() else ""
+        msg = (
+            f"Completed{dry_note}:\n"
+            f"• Copied: {summary.copied}\n"
+            f"• Moved: {summary.moved}\n"
+            f"• Overwritten: {summary.overwritten}\n"
+            f"• Renamed: {summary.renamed}\n"
+            f"• Skipped (Identical SHA-256): {summary.skipped_identical}\n"
+            f"• Skipped / Deselected: {summary.skipped_conflict}\n"
+            f"• Errors: {len(summary.errors)}"
+        )
+        if summary.manifest_path:
+            msg += f"\n\nAudit log saved to:\n{summary.manifest_path}"
+        if summary.errors:
+            msg += "\n\nFirst errors:\n" + "\n".join(summary.errors[:5])
+
+        self._status_lbl.setText(f"Done{dry_note}. Errors: {len(summary.errors)}")
+        self._log(msg)
+        QMessageBox.information(self, "MomentSort Complete", msg)
+
+    def _on_worker_error(self, err: str) -> None:
+        self._set_busy(False)
+        self._progress_bar.setRange(0, 100)
+        self._progress_bar.setValue(0)
+        self._status_lbl.setText("Error occurred.")
+        self._log(f"ERROR: {err}")
+        QMessageBox.critical(self, "MomentSort Error", err)
