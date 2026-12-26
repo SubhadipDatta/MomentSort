@@ -59,11 +59,15 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
 
-      - name: Install Linux Qt runtime libraries & Perl
+      - name: Install Linux Qt runtime libraries & ExifTool fallback
         if: matrix.plat == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0 libpulse0 perl
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0 libpulse0 libimage-exiftool-perl perl
+
+      - name: Install macOS ExifTool fallback
+        if: matrix.plat == 'macos'
+        run: brew install exiftool
 
       - name: Install Inno Setup on Windows x64
         if: matrix.plat == 'windows' && matrix.arch == 'x64'
@@ -77,6 +81,11 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           .\packaging\windows\build_windows.ps1 -FetchExifTool -Arch ${{ matrix.arch }} -PackageZip
+          New-Item -ItemType Directory -Force -Path release_stage | Out-Null
+          Copy-Item dist\MomentSort-*.zip release_stage\ -Force
+          if (Test-Path packaging\windows\Output\*.exe) {
+            Copy-Item packaging\windows\Output\*.exe release_stage\ -Force
+          }
 
       - name: Build macOS Bundle (${{ matrix.arch }})
         if: matrix.plat == 'macos'
@@ -86,6 +95,8 @@ jobs:
         run: |
           chmod +x scripts/fetch_exiftool.sh packaging/macos/build_macos.sh
           bash packaging/macos/build_macos.sh ${{ matrix.arch }}
+          mkdir -p release_stage
+          cp dist/MomentSort-*.zip dist/MomentSort-*.dmg release_stage/
 
       - name: Build Linux Bundle (${{ matrix.arch }})
         if: matrix.plat == 'linux'
@@ -95,16 +106,14 @@ jobs:
         run: |
           chmod +x scripts/fetch_exiftool.sh packaging/linux/build_linux.sh
           bash packaging/linux/build_linux.sh ${{ matrix.arch }}
+          mkdir -p release_stage
+          cp dist/MomentSort-*.tar.gz release_stage/
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: momentsort-${{ matrix.plat }}-${{ matrix.arch }}
-          path: |
-            dist/MomentSort-*.zip
-            dist/MomentSort-*.dmg
-            dist/MomentSort-*.tar.gz
-            packaging/windows/Output/*.exe
+          path: release_stage/*
 
   publish:
     needs: build
