@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication
 
 from momentsort.core.executor import execute_sort_plan
 from momentsort.core.models import (
+    ConflictDecision,
     ConflictItem,
     DateTier,
     ScanResult,
@@ -107,6 +108,7 @@ def test_momentsort_ui_workflow_dynamic_junk_and_tour(tmp_path: Path):
 
     assert win._current_step == 1
     assert win._timeline_card._min_lbl.text() == date(2026, 6, 15).isoformat()
+    assert "(0 files)" in win._timeline_card._include_undated_chk.text()
 
     # Dynamic junk list: 0 junk files -> zero junk chips shown & calm banner visible!
     assert len(win._ignore_chips._chips) == 0
@@ -149,5 +151,9 @@ def test_momentsort_ui_workflow_dynamic_junk_and_tour(tmp_path: Path):
 
     dlg = ConflictReviewDialog([conflict], parent=win)
     assert "Conflict 1 of 1" in dlg._counter_label.text()
+    assert dlg._finish_btn.text() == "Finish and Apply Decisions"
+    dlg._decide(ConflictDecision.KEEP_INCOMING)
+    assert dlg._btn_overwrite.text().startswith("✓")
+    assert "File Modified (0)" in win._filter_pills["modified"].text()
     dlg.reject()
     win.close()

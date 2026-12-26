@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QListView, QStyle, QStyledItemDelegate, QWidget
 
 from momentsort.core.exiftool_client import friendly_tag_name
 from momentsort.core.media_types import COMMON_PHOTO_EXTENSIONS, COMMON_VIDEO_EXTENSIONS
-from momentsort.core.models import SortPlanItem
+from momentsort.core.models import DateTier, SortPlanItem
 
 
 def _human_size(num_bytes: int) -> str:
@@ -212,10 +212,20 @@ class PlanCardDelegate(QStyledItemDelegate):
         dest_short = f"{parent_year}/{rel_target}" if parent_year else rel_target
         dt_str = item.resolved_date.strftime("%Y-%m-%d") if item.resolved_date else "No Date"
         src_label = friendly_tag_name(item.date_source) if ":" in item.date_source else item.date_source
+        src_low = src_label.lower()
+        is_fallback = (
+            item.source_file.best_tier in (DateTier.FILE_MODIFIED, DateTier.NO_DATE)
+            or "modify" in src_low
+            or "modified" in src_low
+            or "file system" in src_low
+        )
         subtitle = f"{dt_str}  •  {src_label}  →  {dest_short}"
 
         sub_rect = QRect(text_left, card.top() + 35, text_w, 20)
-        painter.setPen(fg_sub)
+        if item.included and is_fallback:
+            painter.setPen(QColor("#fbbf24" if self._is_dark else "#b45309"))
+        else:
+            painter.setPen(fg_sub)
         painter.setFont(QFont("Segoe UI", 8))
         metrics_s = painter.fontMetrics()
         painter.drawText(

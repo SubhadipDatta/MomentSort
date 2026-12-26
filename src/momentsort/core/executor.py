@@ -104,6 +104,21 @@ def execute_sort_plan(
         mgr = resource_manager or AdaptiveResourceManager()
         workers = mgr.plan_allocation("transfer", max(1, len(work_items))).workers
 
+    # Group items by destination path so duplicate-destination chains (e.g., copy + overwrite
+    # from different input subfolders) execute in strict plan order while distinct paths run in parallel.
+    dest_chains: list[list[SortPlanItem]] = []
+    chain_index: dict[str, int] = {}
+    for item in work_items:
+        try:
+            key = os.path.normcase(str(item.dest_path.resolve()))
+        except OSError:
+            key = os.path.normcase(str(item.dest_path))
+        if key not in chain_index:
+            chain_index[key] = len(dest_chains)
+            dest_chains.append([item])
+        else:
+            dest_chains[chain_index[key]].append(item)
+
     def _run_one(item: SortPlanItem) -> tuple[SortPlanItem, Optional[Path], Optional[str]]:
         src = item.source_file.path
         dst = item.dest_path
@@ -123,26 +138,29 @@ def execute_sort_plan(
         except Exception as exc:
             return item, None, f"{src.name} -> {dst}: {exc}"
 
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(_run_one, it) for it in work_items]
+    def _run_chain(chain: list[SortPlanItem]) -> list[tuple[SortPlanItem, Optional[Path], Optional[str]]]:
+        return [_run_one(it) for it in chain]
+
+    with ThreadPoolExecutor(max_workers=min(workers, max(1, len(dest_chains)))) as pool:
+        futures = [pool.submit(_run_chain, ch) for ch in dest_chains]
         for fut in as_completed(futures):
-            item, final_dst, err = fut.result()
-            done_count += 1
-            if err is not None:
-                summary.errors.append(err)
-            else:
-                _increment_summary(summary, item.action, config.operation_mode)
-                log_entries.append(
-                    {
-                        "action": item.action,
-                        "mode": config.operation_mode.value,
-                        "source": str(item.source_file.path),
-                        "destination": str(final_dst),
-                        "date_source": item.date_source,
-                    }
-                )
-            if progress_cb:
-                progress_cb(done_count, total, f"{item.action}: {item.source_file.path.name}")
+            for item, final_dst, err in fut.result():
+                done_count += 1
+                if err is not None:
+                    summary.errors.append(err)
+                else:
+                    _increment_summary(summary, item.action, config.operation_mode)
+                    log_entries.append(
+                        {
+                            "action": item.action,
+                            "mode": config.operation_mode.value,
+                            "source": str(item.source_file.path),
+                            "destination": str(final_dst),
+                            "date_source": item.date_source,
+                        }
+                    )
+                if progress_cb:
+                    progress_cb(done_count, total, f"{item.action}: {item.source_file.path.name}")
 
     if log_entries:
         try:

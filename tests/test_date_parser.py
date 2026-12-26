@@ -24,6 +24,7 @@ def test_parse_date_from_filename_patterns():
     assert parse_date_from_filename("PXL_20231103_091500123.mp4") == datetime(2023, 11, 3, 9, 15, 0)
     assert parse_date_from_filename("IMG-20220704-WA0001.jpg") == datetime(2022, 7, 4, 0, 0, 0)
     assert parse_date_from_filename("2021-12-25 18.05.33.mov") == datetime(2021, 12, 25, 18, 5, 33)
+    assert parse_date_from_filename("Shot_25-01-2024.jpg") == datetime(2024, 1, 25, 0, 0, 0)
     assert parse_date_from_filename("random_vacation_pic.jpg") is None
 
 

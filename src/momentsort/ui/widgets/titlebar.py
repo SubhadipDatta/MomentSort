@@ -116,13 +116,15 @@ class ModernTitleBar(QFrame):
         pos = self._menu_btn.mapToGlobal(QPoint(0, self._menu_btn.height() + 4))
         self._menu.exec(pos)
 
+    def sync_maximize_icon(self) -> None:
+        self._max_btn.setText("❐" if self._window.isMaximized() else "□")
+
     def _toggle_maximize(self) -> None:
         if self._window.isMaximized():
             self._window.showNormal()
-            self._max_btn.setText("□")
         else:
             self._window.showMaximized()
-            self._max_btn.setText("❐")
+        self.sync_maximize_icon()
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
@@ -130,6 +132,11 @@ class ModernTitleBar(QFrame):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
+            # Prefer OS-native window dragging for Aero Snap (drag-to-top maximize / side snap)
+            wh = self._window.windowHandle()
+            if wh is not None and wh.startSystemMove():
+                self._drag_origin = None
+                return
             self._drag_origin = event.globalPosition().toPoint()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802

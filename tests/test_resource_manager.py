@@ -5,6 +5,8 @@ from pathlib import Path
 
 from PIL import Image
 
+from momentsort.core.date_parser import FILENAME_TAG_KEY
+from momentsort.core.executor import apply_conflict_decisions, execute_sort_plan
 from momentsort.core.models import (
     ConflictDecision,
     ConflictPolicy,
@@ -144,3 +146,48 @@ def test_parallel_nested_scan_and_parallel_plan(tmp_path: Path):
     assert actions["DSC_0001.jpg"].action == "conflict_pending"
     assert actions["DSC_0001.jpg"].conflict is not None
     actions["DSC_0001.jpg"].conflict.decision = ConflictDecision.KEEP_BOTH
+
+
+def test_input_subfolder_duplicate_overwrite_chain_is_deterministic(tmp_path: Path):
+    in_dir = tmp_path / "in"
+    out_dir = tmp_path / "out"
+    (in_dir / "SubA").mkdir(parents=True)
+    (in_dir / "SubB").mkdir(parents=True)
+    (in_dir / "SubC").mkdir(parents=True)
+    out_dir.mkdir()
+
+    # Two identical files + one modified file with the same name across input subfolders
+    p_a = in_dir / "SubA" / "IMG_20250710_120000.jpg"
+    p_b = in_dir / "SubB" / "IMG_20250710_120000.jpg"
+    p_c = in_dir / "SubC" / "IMG_20250710_120000.jpg"
+    p_a.write_bytes(b"version-a")
+    p_b.write_bytes(b"version-a")  # identical to SubA -> auto_skip
+    p_c.write_bytes(b"version-c-winner")  # different -> conflict_pending
+
+    mgr = AdaptiveResourceManager(mode=PerformanceMode.AUTO_TURBO)
+    res = scan_input_folder(in_dir, out_dir, resource_manager=mgr)
+    cfg = SortConfig(
+        input_dir=in_dir,
+        output_dir=out_dir,
+        included_extensions=["jpg"],
+        conflict_policy=ConflictPolicy.DECISION_QUEUE,
+        exact_match_policy=ExactMatchPolicy.AUTO_SKIP,
+    )
+    plan = build_sort_plan(res.files, cfg, resource_manager=mgr)
+    actions = [it.action for it in plan]
+    assert actions.count("copy") == 1
+    assert actions.count("skip_identical") == 1
+    assert actions.count("conflict_pending") == 1
+
+    # Choose Overwrite for SubC; verify ordered execution guarantees SubC bytes win
+    pending_item = next(it for it in plan if it.action == "conflict_pending")
+    assert pending_item.conflict is not None
+    pending_item.conflict.decision = ConflictDecision.KEEP_INCOMING
+    apply_conflict_decisions(plan)
+
+    summary = execute_sort_plan(plan, cfg, resource_manager=mgr)
+    assert summary.copied == 1
+    assert summary.overwritten == 1
+    assert summary.skipped_identical == 1
+    dest = out_dir / "2025" / "July" / "IMG_20250710_120000.jpg"
+    assert dest.read_bytes() == b"version-c-winner"

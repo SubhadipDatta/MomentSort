@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
+import os
 import threading
 from datetime import date
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QSettings, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QActionGroup, QDesktopServices
+from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QActionGroup, QCursor, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -203,6 +205,7 @@ class MainWindow(QMainWindow):
         self._exact_policy = ExactMatchPolicy.AUTO_SKIP
         self._last_summary: Optional[ExecutionSummary] = None
         self._tour: Optional[TourOverlay] = None
+        self._win32_snap_applied = False
 
         self._popover_menu = self._build_popover_menu()
         self._build_ui()
@@ -658,6 +661,7 @@ class MainWindow(QMainWindow):
             ("all", "All"),
             ("photos", "Photos"),
             ("videos", "Videos"),
+            ("modified", "File Modified"),
             ("identical", "Identical"),
             ("conflicts", "Conflicts"),
         ):
@@ -779,7 +783,11 @@ class MainWindow(QMainWindow):
         self._conflict_stack_group.setExclusive(True)
         self._conflict_btns: dict[ConflictPolicy, QPushButton] = {}
         for pol, title, desc in (
-            (ConflictPolicy.DECISION_QUEUE, "Compare Side-by-Side", "Hold conflicts to inspect photos and play videos"),
+            (
+                ConflictPolicy.DECISION_QUEUE,
+                "Compare Side-by-Side",
+                "Opens visual compare window when you click Start Sorting (or Compare Conflicts)",
+            ),
             (ConflictPolicy.OVERWRITE, "Overwrite Existing", "Replace destination file with incoming file"),
             (ConflictPolicy.SKIP, "Skip Incoming", "Keep existing destination file untouched"),
             (ConflictPolicy.RENAME, "Keep Both (_1, _2)", "Auto-rename incoming file so both stay"),
@@ -1009,6 +1017,68 @@ class MainWindow(QMainWindow):
 
         self._tour = TourOverlay(self.centralWidget(), steps)
         self._tour.show()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if os.name == "nt" and not self._win32_snap_applied:
+            self._win32_snap_applied = True
+            try:
+                hwnd = int(self.winId())
+                gwl_style = -16
+                ws_thickframe = 0x00040000
+                ws_maximizebox = 0x00010000
+                ws_minimizebox = 0x00020000
+                ws_caption = 0x00C00000
+                cur = ctypes.windll.user32.GetWindowLongW(hwnd, gwl_style)
+                ctypes.windll.user32.SetWindowLongW(
+                    hwnd,
+                    gwl_style,
+                    cur | ws_thickframe | ws_maximizebox | ws_minimizebox | ws_caption,
+                )
+                ctypes.windll.user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0027)
+            except Exception:
+                pass
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and hasattr(self, "_titlebar"):
+            self._titlebar.sync_maximize_icon()
+
+    def nativeEvent(self, eventType, message):  # noqa: N802
+        if os.name == "nt" and eventType == b"windows_generic_MSG":
+            try:
+                import ctypes.wintypes as wt
+
+                msg = wt.MSG.from_address(int(message))
+                if msg.message == 0x0083:  # WM_NCCALCSIZE: remove native title frame
+                    return True, 0
+                if msg.message == 0x0084 and not self.isMaximized():  # WM_NCHITTEST
+                    pos = self.mapFromGlobal(QCursor.pos())
+                    rect = self.rect()
+                    margin = 6
+                    on_left = pos.x() <= rect.left() + margin
+                    on_right = pos.x() >= rect.right() - margin
+                    on_top = pos.y() <= rect.top() + margin
+                    on_bottom = pos.y() >= rect.bottom() - margin
+                    if on_top and on_left:
+                        return True, 13
+                    if on_top and on_right:
+                        return True, 14
+                    if on_bottom and on_left:
+                        return True, 16
+                    if on_bottom and on_right:
+                        return True, 17
+                    if on_left:
+                        return True, 10
+                    if on_right:
+                        return True, 11
+                    if on_top:
+                        return True, 12
+                    if on_bottom:
+                        return True, 15
+            except Exception:
+                pass
+        return super().nativeEvent(eventType, message)
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -1460,12 +1530,16 @@ class MainWindow(QMainWindow):
             return
         active_files = self._get_active_filtered_files()
         enabled_tiers = self._enabled_tiers_set()
-        dates: list[date] = [
-            f.best_date.date()
-            for f in active_files
-            if f.best_tier in enabled_tiers and f.best_date is not None
-        ]
-        self._timeline_card.set_dates(dates)
+        dates: list[date] = []
+        undated_cnt = 0
+        for f in active_files:
+            if f.best_tier not in enabled_tiers:
+                continue
+            if f.best_date is not None:
+                dates.append(f.best_date.date())
+            else:
+                undated_cnt += 1
+        self._timeline_card.set_dates(dates, undated_count=undated_cnt)
         self._update_live_filter_stats()
 
     def _update_live_filter_stats(self) -> None:
@@ -1595,6 +1669,13 @@ class MainWindow(QMainWindow):
     def _on_plan_item_checked(self) -> None:
         self._refresh_plan_counts_only()
 
+    @staticmethod
+    def _is_modified_fallback(item: SortPlanItem) -> bool:
+        if item.source_file.best_tier in (DateTier.FILE_MODIFIED, DateTier.NO_DATE):
+            return True
+        src_low = item.date_source.lower()
+        return "modify" in src_low or "modified" in src_low or "file system" in src_low
+
     def _refresh_plan_counts_only(self) -> None:
         counts = {
             "included": 0,
@@ -1606,6 +1687,7 @@ class MainWindow(QMainWindow):
             "conflict_pending": 0,
             "photos": 0,
             "videos": 0,
+            "modified": 0,
         }
         dated_list: list[date] = []
         for item in self._plan:
@@ -1614,6 +1696,8 @@ class MainWindow(QMainWindow):
                 counts["photos"] += 1
             elif ext in COMMON_VIDEO_EXTENSIONS:
                 counts["videos"] += 1
+            if self._is_modified_fallback(item):
+                counts["modified"] += 1
             if item.resolved_date is not None:
                 dated_list.append(item.resolved_date.date())
             if not item.included:
@@ -1627,6 +1711,7 @@ class MainWindow(QMainWindow):
         self._filter_pills["all"].setText(f"All ({len(self._plan)})")
         self._filter_pills["photos"].setText(f"Photos ({counts['photos']})")
         self._filter_pills["videos"].setText(f"Videos ({counts['videos']})")
+        self._filter_pills["modified"].setText(f"File Modified ({counts['modified']})")
         self._filter_pills["identical"].setText(f"Identical ({counts['skip_identical']})")
         self._filter_pills["conflicts"].setText(f"Conflicts ({counts['conflict_pending']})")
 
@@ -1670,6 +1755,8 @@ class MainWindow(QMainWindow):
             if mode == "photos" and ext not in COMMON_PHOTO_EXTENSIONS:
                 continue
             if mode == "videos" and ext not in COMMON_VIDEO_EXTENSIONS:
+                continue
+            if mode == "modified" and not self._is_modified_fallback(item):
                 continue
             if mode == "identical" and item.action != "skip_identical":
                 continue

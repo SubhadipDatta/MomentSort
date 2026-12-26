@@ -65,9 +65,9 @@ class ConflictReviewDialog(QDialog):
         compare_row.setSpacing(12)
 
         # Left card: Incoming
-        left_card = QFrame()
-        left_card.setObjectName("card")
-        left_layout = QVBoxLayout(left_card)
+        self._left_card = QFrame()
+        self._left_card.setObjectName("card")
+        left_layout = QVBoxLayout(self._left_card)
         left_title = QLabel("INCOMING FILE (Source)")
         left_title.setStyleSheet("color: #34a882; font-weight: 700;")
         self._src_preview = MediaPreviewWidget()
@@ -78,11 +78,11 @@ class ConflictReviewDialog(QDialog):
         left_layout.addWidget(self._src_preview, stretch=1)
         left_layout.addWidget(self._src_info)
 
-        # Right card: Existing
-        right_card = QFrame()
-        right_card.setObjectName("card")
-        right_layout = QVBoxLayout(right_card)
-        right_title = QLabel("EXISTING FILE (Destination)")
+        # Right card: Existing or earlier queued file
+        self._right_card = QFrame()
+        self._right_card.setObjectName("card")
+        right_layout = QVBoxLayout(self._right_card)
+        right_title = QLabel("EXISTING / EARLIER FILE (Destination or Subfolder)")
         right_title.setStyleSheet("color: #fbbf24; font-weight: 700;")
         self._dst_preview = MediaPreviewWidget()
         self._dst_info = QLabel()
@@ -92,8 +92,8 @@ class ConflictReviewDialog(QDialog):
         right_layout.addWidget(self._dst_preview, stretch=1)
         right_layout.addWidget(self._dst_info)
 
-        compare_row.addWidget(left_card, stretch=1)
-        compare_row.addWidget(right_card, stretch=1)
+        compare_row.addWidget(self._left_card, stretch=1)
+        compare_row.addWidget(self._right_card, stretch=1)
         root.addLayout(compare_row, stretch=1)
 
         # Decision actions row
@@ -102,16 +102,17 @@ class ConflictReviewDialog(QDialog):
         actions_layout = QVBoxLayout(actions_card)
 
         btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
         self._btn_overwrite = QPushButton("1. Keep Incoming (Overwrite)")
-        self._btn_overwrite.setObjectName("danger")
+        self._btn_overwrite.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_overwrite.clicked.connect(lambda: self._decide(ConflictDecision.KEEP_INCOMING))
 
         self._btn_skip = QPushButton("2. Keep Existing (Skip)")
-        self._btn_skip.setObjectName("primary")
+        self._btn_skip.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_skip.clicked.connect(lambda: self._decide(ConflictDecision.KEEP_EXISTING))
 
         self._btn_rename = QPushButton("3. Keep Both (Rename Incoming)")
-        self._btn_rename.setObjectName("success")
+        self._btn_rename.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_rename.clicked.connect(lambda: self._decide(ConflictDecision.KEEP_BOTH))
 
         btn_row.addWidget(self._btn_overwrite)
@@ -125,7 +126,7 @@ class ConflictReviewDialog(QDialog):
         self._prev_btn.clicked.connect(self._go_prev)
         self._next_btn = QPushButton("Next >")
         self._next_btn.clicked.connect(self._go_next)
-        self._finish_btn = QPushButton("Finish & Apply Decisions")
+        self._finish_btn = QPushButton("Finish and Apply Decisions")
         self._finish_btn.setObjectName("success")
         self._finish_btn.clicked.connect(self._finish)
         self._cancel_btn = QPushButton("Cancel Run")
@@ -206,11 +207,60 @@ class ConflictReviewDialog(QDialog):
             f"<b>SHA-256:</b> <code>{item.dest_sha256[:16]}...</code>"
         )
 
+        self._update_choice_visuals(item.decision)
+
         self._src_preview.load_file(src.path)
         self._dst_preview.load_file(item.dest_path)
 
         self._prev_btn.setEnabled(self.index > 0)
         self._next_btn.setEnabled(self.index < len(self.conflicts) - 1)
+
+    def _update_choice_visuals(self, decision: Optional[ConflictDecision]) -> None:
+        """Highlight only the active choice button and matching preview panel."""
+        unselected_qss = (
+            "padding: 10px 14px; font-weight: 600; border-radius: 9px;"
+        )
+        selected_styles = {
+            ConflictDecision.KEEP_INCOMING: (
+                "background-color: #c94a4a; color: #ffffff; border: 2px solid #f87171; "
+                "padding: 10px 14px; font-weight: 700; border-radius: 9px;"
+            ),
+            ConflictDecision.KEEP_EXISTING: (
+                "background-color: #1f7a5c; color: #ffffff; border: 2px solid #34a882; "
+                "padding: 10px 14px; font-weight: 700; border-radius: 9px;"
+            ),
+            ConflictDecision.KEEP_BOTH: (
+                "background-color: #19685a; color: #ffffff; border: 2px solid #4fd1a5; "
+                "padding: 10px 14px; font-weight: 700; border-radius: 9px;"
+            ),
+        }
+
+        mapping = (
+            (self._btn_overwrite, ConflictDecision.KEEP_INCOMING, "1. Keep Incoming (Overwrite)"),
+            (self._btn_skip, ConflictDecision.KEEP_EXISTING, "2. Keep Existing (Skip)"),
+            (self._btn_rename, ConflictDecision.KEEP_BOTH, "3. Keep Both (Rename Incoming)"),
+        )
+        for btn, key, label in mapping:
+            if decision == key:
+                btn.setText(f"✓  {label}")
+                btn.setStyleSheet(selected_styles[key])
+            else:
+                btn.setText(label)
+                btn.setStyleSheet(unselected_qss)
+
+        # Highlight the chosen side card border cleanly
+        if decision == ConflictDecision.KEEP_INCOMING:
+            self._left_card.setStyleSheet("QFrame#card { border: 2px solid #ef4444; }")
+            self._right_card.setStyleSheet("")
+        elif decision == ConflictDecision.KEEP_EXISTING:
+            self._left_card.setStyleSheet("")
+            self._right_card.setStyleSheet("QFrame#card { border: 2px solid #34a882; }")
+        elif decision == ConflictDecision.KEEP_BOTH:
+            self._left_card.setStyleSheet("QFrame#card { border: 2px solid #34a882; }")
+            self._right_card.setStyleSheet("QFrame#card { border: 2px solid #34a882; }")
+        else:
+            self._left_card.setStyleSheet("")
+            self._right_card.setStyleSheet("")
 
     def _decide(self, decision: ConflictDecision) -> None:
         if self._apply_all_chk.isChecked():

@@ -49,6 +49,14 @@ _FILENAME_REGEXES = (
     re.compile(
         r"(?<!\d)(?P<y>(?:19|20)\d{2})[-_.](?P<m>0[1-9]|1[0-2])[-_.](?P<d>0[1-9]|[12]\d|3[01])(?!\d)"
     ),
+    # Unambiguous DD-MM-YYYY (when day is 13..31 so it cannot be confused with MM-DD-YYYY)
+    re.compile(
+        r"(?<!\d)(?P<d>1[3-9]|2\d|3[01])[-_.](?P<m>0[1-9]|1[0-2])[-_.](?P<y>(?:19|20)\d{2})(?!\d)"
+    ),
+    # Unambiguous MM-DD-YYYY (when day is 13..31 so it cannot be confused with DD-MM-YYYY)
+    re.compile(
+        r"(?<!\d)(?P<m>0[1-9]|1[0-2])[-_.](?P<d>1[3-9]|2\d|3[01])[-_.](?P<y>(?:19|20)\d{2})(?!\d)"
+    ),
 )
 
 # 10-digit seconds or 13-digit milliseconds Unix epoch in filename (years ~2000-2035)

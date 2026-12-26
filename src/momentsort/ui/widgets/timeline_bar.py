@@ -228,9 +228,11 @@ class TimelineRangeWidget(QFrame):
     def set_dark_mode(self, is_dark: bool) -> None:
         self._canvas.set_dark_mode(is_dark)
 
-    def set_dates(self, dates: list[date]) -> None:
+    def set_dates(self, dates: list[date], undated_count: int = 0) -> None:
         self._all_dates = dates
         self._canvas.set_dates(dates)
+        noun = "file" if undated_count == 1 else "files"
+        self._include_undated_chk.setText(f"Keep files with no detected date ({undated_count:,} {noun})")
         if dates:
             self._min_lbl.setText(min(dates).isoformat())
             self._max_lbl.setText(max(dates).isoformat())
